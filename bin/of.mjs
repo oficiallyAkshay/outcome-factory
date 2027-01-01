@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync, mkd
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFile, execFileSync, spawn, fork } from 'node:child_process';
-import { watchFront, keepReading } from '../src/front-watch.mjs';
+import { watchFront, keepReading, reviveOff, retryLocked } from '../src/front-watch.mjs';
 import { homedir, tmpdir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
@@ -47,7 +47,7 @@ import { schedule, noLineStatus } from '../src/router.mjs';
 import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-check.mjs';
 import { watchClonometer } from '../src/clonometer-check.mjs';
-import { chatOpens } from '../src/chat-presses.mjs';
+import { chatOpens, readPresses } from '../src/chat-presses.mjs';
 import { chatsOpens, opensJob } from '../src/chats-opens.mjs';
 import { casesCount, CHAT_CODE, defaultAppRepo } from '../src/chats-cases.mjs';
 import { fileFiling } from '../src/filing-door.mjs';
@@ -581,6 +581,9 @@ const commands = {
     // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
+    setInterval(() => reviveOff({ guard: readerGuard, clear: k => b.db.clearAlarm(k) }), 5_000).unref(); // a change a fault switched off comes back by itself
+    let lockRetry = false; // a trial a lock failed runs again after its short rest, one at a time
+    setInterval(() => { if (lockRetry) return; lockRetry = true; (() => retryLocked({ guard: readerGuard, clear: k => b.db.clearAlarm(k), trials: { changes: () => changesTrialApart(resolve(o.config)), reader: () => runReaderTrial({ guard: readerGuard, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db), isolate: true, switchOn: false }).then(r => r.record) } }).catch(() => {}).finally(() => { lockRetry = false; }))(); }, 60_000).unref();
     pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k) };
     const socket = engineSocket(b.cfg.db);
     try { rmSync(socket, { force: true }); } catch {}
@@ -1394,14 +1397,27 @@ const commands = {
         return;
       }
       if (what !== 'chat-opens' && what !== 'pages') return usageError('usage: questions check chat-opens|chat-replies|pages|presses [--why]');
+      // `chat-opens` with the engine's address and token in the environment: the live engine gives the count, so a machine whose own store is
+      // empty or old never prints a 0 that the live presses do not hold. Without them, or when the engine does not answer, the store is read below.
+      if (what === 'chat-opens' && process.env.OF_ENGINE_ADDRESS && process.env.OF_ENGINE_TOKEN) {
+        try {
+          const res = await fetch(`${process.env.OF_ENGINE_ADDRESS.replace(/\/$/, '')}/api/chat-opens`, { headers: { authorization: `Bearer ${process.env.OF_ENGINE_TOKEN}` }, signal: AbortSignal.timeout(20_000) });
+          const r = res.ok ? await res.json() : null;
+          if (r && Number.isFinite(r.count) && Array.isArray(r.why)) { console.log(o.why ? [r.count, 'store: the live engine', ...r.why].join('\n') : r.count); return; }
+        } catch { /* the engine does not answer: the store on this machine is read below */ }
+      }
       let db;
       try {
-        const cfg = loadConfig(o.config);
+        // Run from a folder with no config (a board worktree), it reads the board's own config folder, as `presses` does.
+        const home = join(homedir(), '.outcome-factory', 'config', o.config);
+        const cfg = loadConfig(!existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(home) ? home : o.config);
         if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
         db = open(cfg.db);
         if (what === 'pages' && !findChrome()) { console.error('questions check: no Chrome found: set CHROME'); process.exitCode = 1; return; }
         const r = what === 'pages' ? pageOpens(db) : chatOpens(db);
-        console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
+        // --why names the store it read, so a count of 0 from a store that holds no press is told apart from a live 0.
+        const lines = what === 'chat-opens' ? [`store: ${resolve(cfg.db)}, ${readPresses(db).length} chat presses in it`, ...r.why] : r.why;
+        console.log(o.why ? [r.count, ...lines].join('\n') : r.count);
       } catch (e) { console.error(`questions check: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
       return;
     }

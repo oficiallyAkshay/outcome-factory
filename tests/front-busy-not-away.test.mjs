@@ -52,6 +52,16 @@ test('an asker that leaves, or a save that is not confirmed in time, does not ma
   } finally { await r.stop(); }
 });
 
+test('a chat press start or end that is not confirmed in 1 s is refused with its reason, and the old state is kept', async () => {
+  const r = await rig();
+  try {
+    const held = r.freeze(2500);
+    const start = await call(r.port, '/api/chat-presses', { method: 'POST' }), end = await call(r.port, '/api/chat-presses/p1/end', { method: 'POST' });
+    for (const x of [start, end]) { assert.equal(x.status, 503); assert.equal(JSON.parse(x.body).saveRefused, true); assert.ok(x.ms < 1500, `${x.ms} ms`); }
+    await held;
+  } finally { await r.stop(); }
+});
+
 test('an engine whose socket takes no call is away at once, and is back with its first answer', async () => {
   const r = await rig();
   try {

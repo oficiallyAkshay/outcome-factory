@@ -165,7 +165,7 @@ test('a start with no record runs the reader trial, switches it on and keeps a r
     try {
       assert.equal(await readerTrialAtStart({ guard: o.g, dbFile: o.db, run: () => { throw new Error('database is locked'); } }), 'old');
       const e = o.g.entry('reader');
-      assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.readings.at(-1).ok, false);
+      assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.record.lock, true); assert.equal(e.readings.at(-1)?.ok !== false, true, 'a lock is no bad reading');
     } finally { rmSync(o.dir, { recursive: true, force: true }); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

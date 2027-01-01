@@ -6,7 +6,7 @@
 // Both run on a copy of the work database, never the live one. While the change is on, the serving engine takes a live reading
 // (liveReading) every LIVE_EVERY_MS.
 import { withCopy, serveCopy, readAll } from './trial-changes.mjs';
-import { READERS } from './trial.mjs';
+import { READERS, isLock } from './trial.mjs';
 import { MINUTE } from './time.mjs';
 
 export const LIVE_EVERY_MS = 10 * MINUTE;
@@ -113,7 +113,7 @@ export async function liveReading(guard, name, base, token) {
     if (name === 'light-window') { await lightLive(base, token); return true; }
     const r = await READ[name](base, token);
     guard.reading(name, { ...READERS[name]({ differences: r.mismatches, reads: r.reads ?? 0 }), each: true });
-  } catch (e) { guard.reading(name, { ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}`, each: true }); }
+  } catch (e) { if (!isLock(e)) guard.reading(name, { ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}`, each: true }); }
   return true;
 }
 
@@ -128,7 +128,7 @@ export async function windowTrialAtStart({ guard, name = 'sleep', dbFile, lanes,
   } catch (e) {
     // A trial that throws leaves no record by itself, so the file would show nothing and the cause would be lost: keep a failed record
     // (no check ran) and one false reading that name the cause. The next start tries again, since a failed record is no valid one.
-    try { guard.record(name, { checks: 0, mismatches: 0, error: String(e?.message ?? e).slice(0, 200) }); guard.reading(name, { ok: false, detail: `the trial did not run: ${String(e?.message ?? e).slice(0, 120)}` }); } catch { /* the file cannot be written */ }
+    try { guard.record(name, { checks: 0, mismatches: 0, error: String(e?.message ?? e).slice(0, 200), ...(isLock(e) && { lock: true }) }); if (!isLock(e)) guard.reading(name, { ok: false, detail: `the trial did not run: ${String(e?.message ?? e).slice(0, 120)}` }); } catch { /* the file cannot be written */ }
   }
   return guard.active(name) ? 'new' : 'old';
 }

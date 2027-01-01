@@ -2912,6 +2912,15 @@
         }
       }
     },
+    "/api/chat-opens": {
+      "get": {
+        "summary": "The count `questions check chat-opens` prints, read from the live store: the newest good chat presses in a row, and the lines `--why` prints (the last reset and the press behind it, each missing case, each bad press).",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "The count and its reasons.", "content": { "application/json": { "schema": { "type": "object", "required": ["count", "why"], "properties": { "count": { "type": "integer" }, "why": { "type": "array", "items": { "type": "string" } } } } } } }
+        }
+      }
+    },
     "/api/presses": {
       "get": {
         "summary": "The press records of Open page as `questions check presses` reads them: the count of the newest presses in a row that loaded, the cases still missing and one row for each press, newest first.",

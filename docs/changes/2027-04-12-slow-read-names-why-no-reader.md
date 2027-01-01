@@ -1,0 +1,1 @@
+A slow window read that the engine answered because the front did not take the token for the owner's, or because no reader thread ever came up, now says so in its row, and a read that waited for a reader that was down is kept in the record instead of refused.

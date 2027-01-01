@@ -68,3 +68,20 @@ test('the start of a live check (a proof check run) leaves a record; the need co
   assert.equal(recordMacStart(db, { run: 'p1#proof-1', ticket: t, where: 'local', job: 'proof-check' }, far), true);
   assert.deepEqual(db.macStartRows().map(r => [r.run, r.machine]), [['p1#proof-1', 'engine Mac']]);
 });
+
+test('a review and a live check with no place here are passed to the wait mark like a build, and a wait leaves a start recorded as waited', async () => {
+  const { seats } = await import('../src/place.mjs');
+  const { markMacWait, recordMacStart } = await import('../src/mac-starts.mjs');
+  const { db } = rig();
+  const far = { ...remoteOf({ cmd: ['runner'], slots: 2, repos: ['far'] }), jobNeeds: { 'proof-check': ['board-data'], review: ['board-data'] } };
+  for (const id of ['b1', 'b2', 'b3']) { db.upsertTicket({ id, source: 'test', job: 'build', repo: 'near' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'sys', ttl: 60_000, runbook: build }); }
+  const asked = [];
+  const seat = seats(db, { remote: far, total: 5, caps: { local: 3 }, onNone: (t, freeOther) => asked.push([t.id, t.job, freeOther]) });
+  for (const job of ['review', 'proof-check']) assert.equal(seat({ id: `r-${job}`, job, repo: 'near' }), null, 'a full machine gives no place');
+  assert.deepEqual(asked, [['r-review', 'review', 2], ['r-proof-check', 'proof-check', 2]]);
+  const t = { id: 'r-review', job: 'review', repo: 'near', labels: [] };
+  assert.equal(markMacWait(db, t, far, true), true);
+  assert.equal(recordMacStart(db, { run: 'r-review#1', ticket: t, where: 'local' }, far), true);
+  assert.deepEqual(db.macStartRows().map(r => [r.ticket, r.machine, r.waited]), [['r-review', 'engine Mac', 1]]);
+  assert.equal(macStartsSinceWait(db), 0);
+});

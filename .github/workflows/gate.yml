@@ -72,7 +72,7 @@ jobs:
       # OF_SKIP_SPEED: a pull request's speed tests run on Linux only (scripts/test.mjs, SPEED); main runs them here too.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
         env: { OF_TEST_AGAIN: 1, OF_TEST_RETRY: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3, OF_SKIP_SPEED: "${{ github.event_name == 'pull_request' && '1' || '' }}" }
-  # The four short checks are steps of one job: each as a job of its own paid a runner start, a checkout and a queue wait (124 to 148 s at
+  # The short checks are steps of one job: each as a job of its own paid a runner start, a checkout and a queue wait (124 to 148 s at
   # the median) for 3 to 10 s of work. Every step has its own id and runs `if: !cancelled()`, so one red step never hides another, and any
   # red step fails the job by itself; the gate job reads this job's result. The job keeps the name pack: scripts/culprit.mjs finds a failed
   # main run by it. Spillproof, the leak guard, runs in the repo-checks workflow (.github/workflows/repo-checks.yml).
@@ -89,33 +89,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: npm pack --dry-run
         working-directory: pack
-      # base: the base's files, for the kind and note checks (a pull request cannot weaken the rule it is judged by, and the one that adds a
-      # check is not judged). head: the pull request's own files, read only for the app actions and controls it may add and for a note's
-      # picture. cell: the head commit with its history, for the cell version check.
-      - id: base-checkout
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { ref: '${{ github.event.pull_request.base.sha }}', path: base, persist-credentials: false }
-      - id: head-checkout
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { path: head, persist-credentials: false }
+      # cell: the head commit with its history, for the cell version check.
       - id: cell-checkout
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0, ref: '${{ github.event.pull_request.head.sha }}', path: cell, persist-credentials: false }
-      # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
-      # The latest notes feed is read so a title it already holds is refused; no release or no feed yet checks against none.
-      - id: kind
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/notes.json" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/notes.json" || echo "no notes feed yet"
-          if [ -f scripts/pr-kind.mjs ]; then node scripts/pr-kind.mjs; else echo "the base has no kind check yet"; fi
-        working-directory: base
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-          NOTES_FEED: ${{ runner.temp }}/notes.json
-          HEAD_DIR: ${{ github.workspace }}/head
       # A change to the files the cell image is built from raises cell/VERSION (scripts/cell-version.mjs). The check is the base's.
       - id: cell-version
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -125,22 +103,35 @@ jobs:
         working-directory: cell
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      # A feature's note, drawn on the What's new page at 1440, 1000 and 700 px in headless Chrome and held to the release note guide's
-      # checks (scripts/note-check.mjs, docs/design/illustrations.md). The check is the base's, as above.
-      - id: note
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: if [ -f scripts/note-check.mjs ]; then node scripts/note-check.mjs; else echo "the base has no note check yet"; fi
-        working-directory: base
+  # The change file, the kind and the note of a pull request are checked by Shipsheet (mode check), pinned to a full commit: the same
+  # commit as the release step (release.yml) and the push check (scripts/prepush.mjs reads the pin from here). It reads the change file
+  # under .shipsheet/changes/, or the old description lines (Kind:, Title:, Note:, Picture:, No note:), so an open pull request with the old
+  # lines still passes. A pull request that changes only files in .shipsheet/not-shipped needs none. The old scripts stay in scripts/.
+  # The pinned Shipsheet has no setting to refuse the old lines, so scripts/change-file-check.mjs runs first: a change outside
+  # .shipsheet/not-shipped must add a file under .shipsheet/changes/, whatever the description holds.
+  change:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0, persist-credentials: false } # the check reads the diff from the base to the head
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 } # path.matchesGlob
+      - run: node scripts/change-file-check.mjs
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-          HEAD_DIR: ${{ github.workspace }}/head
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - uses: outcome-factory/shipsheet@6748a7b7862c8c41d087d127a18459c1068ce9b7
+        with:
+          mode: check
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.
   gate:
     if: always()
-    needs: [scope, test, test-mac, pack]
+    needs: [scope, test, test-mac, pack, change]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - run: | # zizmor: ignore[template-injection] only job results and the event name, never text a person writes
-          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ]; then exit 0; fi
-          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} (its steps: npm pack, kind, cell version, note)"; exit 1
+          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ needs.change.result }}" = success ] || [ "${{ needs.change.result }}" = skipped ]; }; then exit 0; fi
+          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} (its steps: npm pack, cell version) change=${{ needs.change.result }} (Shipsheet check)"; exit 1

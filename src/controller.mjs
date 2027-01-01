@@ -1647,6 +1647,8 @@ export function createController(db0, cfg) {
       const goesFar = awayHost(away) && roomOn(db, away);
       const wait = goesFar ? null : hereWait(use, lane, { anyStream: cap === 0, check: !(d.manual || d.asked || pressed.has(d.outcome)) });
       if (wait) {
+        // A live check that waits while the production Mac has a free slot is a wait for the engine's Mac (src/mac-starts.mjs).
+        try { markMacWait(db, t ?? { id: d.outcome }, far, !!far && far.slots - cells(db).remote.length > 0, PROOF_JOB); } catch (e) { log(`mac wait not marked: ${e.message ?? e}`); }
         heldOnSlot(d, wait);
         waiting(d, 'an account', wait);
         if (lane != null && cap > 0 && use.limit > 0) waitingHere.add(lane);

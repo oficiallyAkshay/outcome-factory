@@ -1,0 +1,1 @@
+A chat press start and end are held to 1 s like other saves: past it the window gets a refusal with its reason (`saveRefused`), the old state stays, and a start sent again with the same `key` is the same press. The load test now saves chat presses in the gaps of a pass.

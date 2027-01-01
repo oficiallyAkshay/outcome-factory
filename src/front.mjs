@@ -95,6 +95,9 @@ const ENGINE_KEPT = /^\/api\/(integrations|roles|statuses|notes|phone|alive|tick
 const engineHold = (key, e) => /^\/api\/alive(\?|$)/.test(key) ? { hold: 3000, fresh: 1000 } : e.status === 200 ? { hold: ENGINE_HOLD_MS, fresh: ENGINE_FRESH_MS } : { hold: ENGINE_REFUSAL_MS, fresh: 2000 };
 // The settings read (GET /api/config) is a sum too: the reader answered it behind its other lists (2.7 s to 8 s live at 4 or more jobs, 2026-12-31). A save of the
 // settings drops the copy, and a copy asked for before that save is never kept.
+// A sum read the reader could not answer in time is sent from the last copy the front holds (up to this old, marked stale) before the engine is asked: the engine's busy thread took 1 to 5 s for each (live, 2027-01-01).
+const FALLBACK_ROUTES = /^\/api\/(stats|runs|cells|questions|meters|config|next|lanes)$/;
+const SUM_LAST_RESORT_MS = 10 * 60_000;
 const CONFIG_READ = /^\/api\/config(\?|$)/;
 // A read that fails (a 5xx answer) or that the window gives up before it is answered is a slow read: the front tells the engine of it as a window time row, with the
 // process that answered, so a read that never finishes in the window's own timing still counts. The window's own rows hold the reads that were answered.
@@ -109,6 +112,9 @@ const MAX_HELD_LISTS = 40, LIST_BEHIND_MS = 2000, HELD_LIST = /^\/api\/tickets\?
 // A read passed to the engine that has held nothing back for HELD_ENGINE_MS, or that finds the engine away, is answered from the copy the front holds (marked stale),
 // never left to wait until the window gives it up (8.5 s live at 4 or more jobs, 2027-01-01).
 const HELD_ENGINE_MS = 1500;
+// The tickets after the first ones in the newest-changed list (up to NEAR_TICKETS) are kept too, a few at a time (NEAR_PER_TICK), each asked again once its copy is NEAR_WARM_MS old:
+// a ticket the window never read still finds a copy in memory while a board pass holds every reader thread (1.5 s for the first read of the 60th ticket in the test, 2027-01-01).
+const NEAR_TICKETS = 300, NEAR_PER_TICK = 8, NEAR_WARM_MS = 20_000, MAX_HELD_ALL = 64 + NEAR_TICKETS;
 const FIRST_TICKETS = 24, MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -158,8 +164,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // A save (PUT, PATCH, DELETE) is held for saveMs only: an engine that is restarting or busy accepts it and says nothing, and a window that waits
   // tens of seconds cannot put the old value back. Past saveMs the save is refused with its reason (503, `saveRefused`); the window sends it again.
   // A POST that saves a value (an answer, a note, a pick, a stream's mode, slots or name, a setting, a role's tool) is held the same way; each of these is replay-safe
-  // (the answer is one event per round, a note carries its key, a stream setting is a set), so a window that sends it again changes nothing twice.
-  const SAVE = new Set(['PUT', 'PATCH', 'DELETE']), POST_SAVE = /^\/api\/(tickets\/[^/]+\/(answer|notes|picks)|lanes\/[^/]+|config|roles\/[^/]+)$/;
+  // (the answer is one event per round, a note carries its key, a stream setting is a set, a press start carries its key and a press end is refused once it has one), so a window that sends it again changes nothing twice.
+  const SAVE = new Set(['PUT', 'PATCH', 'DELETE']), POST_SAVE = /^\/api\/(tickets\/[^/]+\/(answer|notes|picks)|lanes\/[^/]+|config|roles\/[^/]+)$|^\/api\/chat-presses(\/[^/]+\/end)?$/;
   const isSave = req => SAVE.has(req.method) || (req.method === 'POST' && POST_SAVE.test(new URL(req.url, 'http://x').pathname));
   const guardSilence = (up, res, req) => {
     if (req && isSave(req)) {
@@ -251,7 +257,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
     const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain, warmOffset: slots.indexOf(slot) === 3 ? LIST_EVERY_MS / 2 : 0 }, resourceLimits: THREAD_LIMITS });
-    me.on('message', m => { if (m.type === 'building') setBuilding(slot, m.on); else if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
+    me.on('message', m => { if (m.type === 'building') setBuilding(slot, m.on); else if (m.type === 'up') { slot.up = true; slot.wasUp = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
     me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
     me.on('exit', () => {
@@ -262,16 +268,41 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
 
   // A read that falls back to the engine is logged once for each route and cause, so a reader that is off or failing shows, and a log does not fill.
   const told = new Set();
+  const slowTold = new Map();
+  const slowLogged = (what, by, why, ms) => { const k = `${what}|${by}|${why}`, now = Date.now(); if (now - (slowTold.get(k) ?? 0) < 10_000) return; slowTold.set(k, now); if (slowTold.size > 200) slowTold.clear(); log(`front slow read: route ${what}, answered by ${by}, waited on ${why}, ${ms} ms`); };
   const fellBack = (route, why) => { const k = `${route.replace(/^\/api\/tickets\/[^/]+$/, '/api/tickets/:id')}|${why}`; if (told.has(k)) return; told.add(k); log(`front read fell back to the engine: route ${k.replace('|', ', cause: ')}`); };
   const keepSum = (key, body, headers, at) => {
     const change = Number(headers['x-change'] ?? 0);
-    const m = HELD_TICKET.test(key.split('?')[0]) ? heldTickets : HELD_LIST.test(key) ? heldLists : sumKept, max = m === sumKept ? MAX_SUMS : m === heldLists ? MAX_HELD_LISTS : MAX_HELD_TICKETS;
+    const m = HELD_TICKET.test(key.split('?')[0]) ? heldTickets : HELD_LIST.test(key) ? heldLists : sumKept, max = m === sumKept ? MAX_SUMS : m === heldLists ? MAX_HELD_LISTS : MAX_HELD_ALL;
     if (m.get(key)?.at > at) return;
     if (CONFIG_READ.test(key) && at <= configSavedAt) return; // asked before the newest save of the settings: it may not hold it
     if (CONFIG_READ.test(key)) savedConfig = null;
     m.delete(key); // the newest stored is last, so the oldest goes first
     m.set(key, { at, change, headers: clean(headers), body });
     for (const k of m.keys()) { if (m.size <= max) break; if (k !== key) m.delete(k); }
+  };
+  // A first read of a page of the questions or the runs that the front holds no copy of (another page size) is cut from a held copy of the same list with a
+  // larger page: the rows are in one order, so the first `limit` rows of a longer page are that page. It waited for a reader thread behind a board pass (1.5 s in the test).
+  const PAGED = { '/api/questions': 100, '/api/runs': 200 };
+  const prefixCopy = key => {
+    let u; try { u = new URL(key, 'http://x'); } catch { return null; }
+    const fallback = PAGED[u.pathname];
+    if (!fallback || [...u.searchParams.keys()].some(k => k !== 'limit' && !(k === 'state' && u.pathname === '/api/questions'))) return null;
+    const limit = u.searchParams.has('limit') ? Number(u.searchParams.get('limit')) : fallback, state = u.searchParams.get('state');
+    if (!Number.isInteger(limit) || limit < 1) return null;
+    let best = null;
+    for (const [k, e] of sumKept) {
+      let v; try { v = new URL(k, 'http://x'); } catch { continue; }
+      if (k === key || v.pathname !== u.pathname || v.searchParams.get('state') !== state || e.status !== undefined && e.status !== 200 || [...v.searchParams.keys()].some(x => x !== 'limit' && x !== 'state')) continue;
+      const had = v.searchParams.has('limit') ? Number(v.searchParams.get('limit')) : fallback;
+      if (!Number.isInteger(had) || had < 1 || RUNNING_PREVIEW.test(e.body.toString()) || (best && best.e.at >= e.at)) continue;
+      best = { e, had };
+    }
+    if (!best) return null;
+    let rows; try { rows = JSON.parse(best.e.body.toString()); } catch { return null; }
+    if (!Array.isArray(rows) || (limit > best.had && rows.length >= best.had)) return null; // a longer page than the held one, with more rows behind it, is not in it
+    const body = Buffer.from(JSON.stringify(rows.slice(0, limit)));
+    return { at: best.e.at, change: best.e.change, headers: { ...best.e.headers }, body };
   };
   // A newer copy of a kept sum, asked of the reader with no read waiting for it.
   const refreshSum = (key, path) => {
@@ -301,9 +332,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // The tickets (and whys) the window read in the last TICKET_WARM_MS are asked again of the reader once their copy is SUM_FRESH_MS old, a few at a
   // time, so the next read of one finds a copy in memory and never waits for the reader, which a board pass can hold for seconds at 4 or more jobs.
   const ticketRead = new Map();
+  let nearTickets = [], nearAt = 0;
   const warmTickets = () => {
     if (closing || !slots.some(x => x.up)) return;
     const now = Date.now(); let asked = 0;
+    for (let n = 0, i = nearAt; n < nearTickets.length && n < NEAR_PER_TICK * 4 && asked < NEAR_PER_TICK; n++) { const key = nearTickets[(i + n) % nearTickets.length], e = heldTickets.get(key); nearAt = (i + n + 1) % nearTickets.length; if ((!e || now - e.at > NEAR_WARM_MS) && !sumAsking.has(key)) { asked++; refreshSum(key, key.split('?')[0]); } }
+    asked = 0;
     for (const key of firstTickets) if (ticketRead.has(key) || ticketRead.size < MAX_HELD_TICKETS) ticketRead.set(key, now - TICKET_RECENT_MS - 1); // kept warm for as long as the front runs
     for (const [key, t] of ticketRead) {
       if (now - t > TICKET_WARM_MS) { ticketRead.delete(key); continue; }
@@ -317,7 +351,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const warmFirstTickets = body => {
     let rows; try { rows = JSON.parse(Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString()); } catch { return; }
     if (!Array.isArray(rows)) return;
-    firstTickets = rows.filter(r => typeof r?.id === 'string').slice(0, FIRST_TICKETS).map(r => `/api/tickets/${encodeURIComponent(r.id)}`);
+    const keys = rows.filter(r => typeof r?.id === 'string').slice(0, NEAR_TICKETS).map(r => `/api/tickets/${encodeURIComponent(r.id)}`);
+    firstTickets = keys.slice(0, FIRST_TICKETS); nearTickets = keys.slice(FIRST_TICKETS);
   };
   const warmTimer = setInterval(() => { warmSums(); warmTickets(); }, SUM_FRESH_MS);
   warmTimer.unref();
@@ -363,9 +398,17 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const body = Buffer.concat(parts);
         // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
+        // A 400 or 404 the reader gives (a read with no ticket named, a run or stream that is not there) is the answer the engine would give from the same database: it is sent as the reader's, never asked of the engine again (the engine's busy thread took 170 to 2,300 ms for it).
+        if ((answer.statusCode === 400 || answer.statusCode === 404) && !ticket && !hedge && route !== '/api/tickets' && !HELD_TICKET.test(route)) {
+          free(); over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) if (h !== call) h.destroy();
+          if (req.readTrace) req.readTrace.answerMs = Date.now() - askedAt;
+          res.writeHead(answer.statusCode, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
+          return void res.end(body);
+        }
         if (answer.statusCode !== 200) { if (hedge) return; why = `the reader answered ${answer.statusCode}`; return give(); }
         if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { if (hedge) return; why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
         free(); over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) if (h !== call) h.destroy();
+        if (req.readTrace) req.readTrace.answerMs = Date.now() - askedAt; // the time the reader thread took, from the ask to its whole answer
         store?.(body, answer.headers, askedAt);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
@@ -412,6 +455,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   };
 
   const pass = (req, res, { onAnswer } = {}) => {
+    // A window read the engine answers with no other cause set says what kept the reader out of it, so a slow row never says only "engine".
+    if (req.method === 'GET' && req.readTrace && !req.readTrace.off && !req.readTrace.down && !req.readTrace.notOwner && !req.readTrace.never && !req.readTrace.fell) {
+      const p = new URL(req.url, 'http://x').pathname;
+      if (!(READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || HELD_TICKET.test(p) || p === '/api/tickets')) req.readTrace.unrouted = true;
+      else if (ticketReader && !slots.some(x => x.up)) req.readTrace.noThread = true;
+    }
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-front-at'));
     const check = req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname);
     if (check) { req.frontAt = Date.now(); headers['x-front-at'] = String(req.frontAt); }
@@ -501,20 +550,32 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     res.end(data);
   };
 
+  // Every reader thread is down for a moment (one that ended by a fault starts again within 100 ms to 5 s): a window read waits up to READER_WAIT_MS for the first to be up, so it is never answered by the engine for that moment.
+  const READER_WAIT_MS = 1500;
+  const waitForReader = () => new Promise(ok => { const t0 = Date.now(), tick = () => { if (closing || slots.some(x => x.up) || Date.now() - t0 >= READER_WAIT_MS) return ok(); setTimeout(tick, 25).unref?.(); }; tick(); });
   const server = createServer((req, res) => {
     try {
       const url = new URL(req.url, 'http://x'), p = url.pathname, host = req.headers.host ?? '';
-      if (req.method === 'GET' && p.startsWith('/api/') && p !== '/api/stream' && p !== '/api/window-times') {
-        const began = Date.now();
-        req.readTrace = {};
+      if (req.method === 'GET' && ticketReader && slots.some(x => x.wasUp) && !slots.some(x => x.up) && !req.waitedForReader && (HELD_TICKET.test(p) || READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || p === '/api/tickets')) {
+        req.waitedForReader = true; req.waitStart = Date.now(); req.readTrace = { down: true };
+        return void waitForReader().then(() => { if (!slots.some(x => x.up)) fellBack(p, 'no reader thread is up'); server.emit('request', req, res); });
+      }
+      if (req.method === 'GET' && p.startsWith('/api/') && p !== '/api/stream' && p !== '/api/window-times' && !req.beganAt) {
+        req.beganAt = Date.now();
+        const began = req.waitStart ?? Date.now();
+        req.readTrace = { ...req.readTrace };
         const writeHead = res.writeHead; res.writeHead = function (code, ...a) { const h = a.find(x => x && typeof x === 'object' && !Array.isArray(x)); if (h?.['x-read-by']) req.readTrace.by = h['x-read-by']; return writeHead.call(this, code, ...a); }; // the process a read names is in the headers it is written with
         res.on('close', () => {
           const gaveUp = !res.writableFinished, failedRead = res.statusCode >= 500;
           const by = res.getHeader('x-read-by') ?? req.readTrace.by;
           // A read answered in more than SLOW_READ_MS says what it waited on (a slow row), so the cause of each is read, not guessed.
           if (!gaveUp && !failedRead) {
-            const ms = Date.now() - began, t = req.readTrace;
-            if (ms > SLOW_READ_MS && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why: t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other' });
+            const ms = Date.now() - began, t = req.readTrace, split = t.answerMs === undefined ? {} : { answer: Math.min(ms, t.answerMs), front: Math.max(0, ms - t.answerMs) }; // the split: ms in the reader's answer, ms before and after it in the front
+            if (ms > SLOW_READ_MS) {
+              const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.notOwner ? 'not-owner' : t.never ? 'reader-never-up' : t.fell ? 'reader-fell-back' : t.noThread ? 'reader-no-thread' : t.unrouted ? 'not-routed' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
+              if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why, ...split });
+              slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
+            } else if (by === 'engine' && FALLBACK_ROUTES.test(p) && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms, ok: true, what: readName(p), by: 'engine' }); // a fast read the engine answered is told too: the engine counts each by route and raises an alarm (src/window-times.mjs)
             return;
           }
           if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }) });
@@ -536,7 +597,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const owner = !!token && (same(sent, `Bearer ${token}`) || same(sent, `Bearer ${fileToken(token)}`));
         // The reader is switched off (a difference from a full read turned it off, or the owner did): the engine answers every read in full until
         // it is on again. While the engine is away the kept answers still keep the window's page.
-        if (req.method === 'GET' && owner && !readerOn() && !down()) return pass(req, res);
+        // A window read route the engine answers with no try of the reader says why: a token the front does not take for the owner's, or no reader thread that ever came up.
+        if (req.method === 'GET' && req.readTrace && (READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || HELD_TICKET.test(p) || p === '/api/tickets')) { if (!owner) req.readTrace.notOwner = true; else if (ticketReader && !slots.some(x => x.up || x.wasUp)) req.readTrace.never = true; }
+        if (req.method === 'GET' && owner && !readerOn() && !down()) { if (req.readTrace) req.readTrace.off = true; return pass(req, res); }
         const one = KEPT_TICKET.test(p);
         if (req.method === 'GET' && owner && !req.headers.origin && LOOPBACK_HOST.test(host) && !Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) {
           req.heldCopy = () => { const e = HELD_TICKET.test(p) ? heldTickets.get(req.url) : sumKept.get(req.url) ?? heldLists.get(req.url) ?? kept.get(req.url); return e?.body && !RUNNING_PREVIEW.test(e.body.toString()) ? e : null; };
@@ -564,14 +627,15 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
             const look = () => { if (res.destroyed) return; const got = sumKept.get(req.url); if (got) return send(got); if (Date.now() >= until) return send(savedConfig); setTimeout(look, 5); };
             return void look();
           }
-          const e = sumKept.get(req.url), age = e ? Date.now() - e.at : Infinity;
+          let e = sumKept.get(req.url); if (!e) { const c = prefixCopy(req.url); if (c) { sumKept.set(req.url, c); e = c; } }
+          const age = e ? Date.now() - e.at : Infinity;
           const stalled = (unanswered.has(req.url) || readerHeld(p)) && age <= STALL_HOLD_MS; // the reader has not answered the ask for a newer copy, or is held by a pass: this copy is the best there is, also when the window saved after it (the 15 s hold waited 1 s live)
           if (e && (age <= (TIMED_SUM.test(req.url) ? METER_QUIET_MS : QUIET_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS || stalled) && (!CONFIG_READ.test(req.url) || age <= SUM_BEHIND_MS || stalled)) { // the settings also move with a pause the engine itself begins: a copy is sent only while it is that young, or while the reader is held // a meter moves with the clock, not with a change of the board
             if (age > SUM_FRESH_MS || e.change < saved) refreshSum(req.url, p);
             res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); // a copy from memory may be older than the board: it is marked, as the reader marks its own
             return void res.end(e.body);
           }
-          return void viaReader(req, res, () => (kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res)), 'reader', false, (body, h, at) => { unanswered.delete(req.url); keepSum(req.url, body, h, at); });
+          return void viaReader(req, res, () => { const old = sumKept.get(req.url); if (old && !proxied && Date.now() - old.at <= SUM_LAST_RESORT_MS && !RUNNING_PREVIEW.test(old.body.toString())) { refreshSum(req.url, p); return sendHeld(res, old); } return kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res); }, 'reader', false, (body, h, at) => { unanswered.delete(req.url); keepSum(req.url, body, h, at); });
         }
         // The slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
         if (req.method === 'GET' && owner && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, later ?? (() => (kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res))), 'reader'); // the engine answers this one read: a kept copy would have it work the route out again after each change

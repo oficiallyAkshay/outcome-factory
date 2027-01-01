@@ -85,3 +85,21 @@ test('a difference is no fault of the reader while the stream does not carry eac
   assert.equal(kept[0].ok, true);
   assert.match(kept[0].detail, /not judged/);
 });
+
+import { trialGuard as guardFor } from '../src/trial.mjs';
+import { mkdtempSync as mk, rmSync as rm } from 'node:fs';
+import { tmpdir as td } from 'node:os';
+import { join as jn } from 'node:path';
+test('a reader a passing difference switched off comes back after a clean reading while changes is off', () => {
+  const dir = mk(jn(td(), 'of-fw-'));
+  try {
+    let t = 1000;
+    const guard = guardFor({ file: jn(dir, 'trial.json'), root: dir, now: () => t });
+    guard.register(); guard.record('reader', { checks: 10, mismatches: 0 }); guard.turnOn('reader'); t += 10;
+    guard.differ('reader'); t += 100_000;
+    guard.record('reader', { checks: 10, mismatches: 0 }); // a newer passed trial
+    assert.equal(guard.active('reader'), false);
+    keepReading({ guard, alarm: () => {}, judged: () => false }, { ok: true, detail: 'x' });
+    assert.equal(guard.active('reader'), true);
+  } finally { rm(dir, { recursive: true, force: true }); }
+});

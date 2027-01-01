@@ -288,7 +288,7 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
     const where = could(ticket, full, _ms, runId)[0] ?? null;
     if (where === home && free[home] - keepOf(ticket) <= 0) hot++; // taken above the heat limit
     if (where) free[where]--; else if (railwayFits(db, ticket, remote, 0, runId)) seat.wanted++;
-    if (!where && onNone && !HERE_JOBS.has(ticket?.job)) onNone(ticket, free[farK]); // the start pass asks it for a ticket it finds no place for (src/mac-starts.mjs)
+    if (!where && onNone) onNone(ticket, free[farK]); // the start pass asks it for a ticket it finds no place for (src/mac-starts.mjs)
     return where;
   };
   // only(ticket): the rule leaves it this machine alone.

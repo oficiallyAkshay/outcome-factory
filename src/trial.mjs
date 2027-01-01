@@ -65,6 +65,7 @@ function joinRow(rows, r) {
 }
 
 // A database lock is a held write, gone in moments: never a difference from a full read, so it never switches a change off.
+export const LOCK_REST_MS = 2 * 60_000;
 export const isLock = e => /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(`${e?.code ?? ''} ${e?.errstr ?? ''} ${e?.message ?? e ?? ''}`);
 
 export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, alarm = () => {} }) {
@@ -101,6 +102,9 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     // The trial's result for the change as its files are now. No checks run is a failure, never a pass.
     record(c, { checks, mismatches, ...detail }) {
       const record = { ...detail, version: versionOf(known(c), root, own), checks, mismatches, result: checks > 0 && mismatches === 0 ? 'passed' : 'failed', at: now() };
+      // A trial a database lock failed found no difference: it neither switches a change off nor takes a passed record away (it once did, so the reader
+      // went off at each update or start that met a held write). The lock is noted and the passed record stands.
+      if (detail.lock && record.result !== 'passed' && peek(c).record?.result === 'passed') { edit(c, e => { e.lockedAt = record.at; }); return { ...peek(c).record, lock: true, kept: true }; }
       edit(c, e => { e.record = JSON.parse(JSON.stringify(record)); if (record.result !== 'passed') e.on = false; });
       return record;
     },
@@ -115,6 +119,14 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     differ(c) { let was = false; edit(c, e => { was = e.on; e.on = false; e.differedAt = now(); }); return was; },
     // A change a difference turned off waits for a newer passed trial; any other off change with a valid record and no override may go on.
     mayTurnOn(c) { const e = peek(c); return !e.on && e.override !== 'off' && valid(c) && !(e.differedAt > e.record.at); },
+    // A difference that no later live reading repeats was a passing one (the held board and the full read were taken at two moments of a busy board): a clean reading taken
+    // at least `afterMs` after the difference ends it and switches the change on again, so one passing difference no longer leaves the engine answering every read until a restart.
+    settle(c, { afterMs = 30_000 } = {}) {
+      const e = peek(c), last = e.readings.at(-1);
+      if (e.on || e.override === 'off' || !valid(c) || !(e.differedAt > e.record.at) || !last?.ok || last.at - e.differedAt < afterMs) return false;
+      edit(c, x => { delete x.differedAt; x.on = true; });
+      return true;
+    },
     // The owner's override can turn a change off, never on.
     override(c, value) {
       if (value !== 'off' && value !== null) throw new Error('an owner override can only turn a change off');
@@ -139,13 +151,19 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       if (guard.active(c)) return 'new';
       const e = peek(c);
       if (e.override === 'off' || !quick) return 'old';
-      if (e.record?.result === 'failed' && now() - e.record.at < DAY_MS) return 'old';
+      if (guard.rests(c)) return 'old';
       let r;
-      try { r = await quick(); } catch { return 'old'; }
+      try { r = await quick(); } catch (err) {
+        // A lock is a held write, gone in moments: the trial is tried again within LOCK_REST_MS, never a day later.
+        if (isLock(err)) guard.record(c, { checks: 0, mismatches: 0, lock: true, error: String(err?.message ?? err).slice(0, 200) });
+        return 'old';
+      }
       guard.record(c, r);
       if (valid(c)) guard.turnOn(c);
       return guard.active(c) ? 'new' : 'old';
     },
+    // A failed record rests a day before the next trial; one a database lock caused rests LOCK_REST_MS.
+    rests(c) { const r = peek(c).record; return r?.result === 'failed' && now() - r.at < (r.lock ? LOCK_REST_MS : DAY_MS); },
     // A fault after the switch: the old way is back at the next read, with no restart, and one alarm is raised.
     fault(c, e) {
       if (isLock(e)) return false; // retried at the next read: a lock is no fault of the change
