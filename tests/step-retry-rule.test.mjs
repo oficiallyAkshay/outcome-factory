@@ -334,6 +334,7 @@ test('after the one rerun fails, the next hold is longer than the one before, ca
     assert.ok(wait <= 86_400_000, 'never over a day');
     prev = wait;
     if (res.retryAt && db.waitingStep(run)?.output?.failure) {
+      db.tick(wait); // a version rerun waits the length of the hold since the last one
       assert.deepEqual(mendWaits(db, { version: `v${++version}` }).rerun, [run]);
       assert.deepEqual(mendWaits(db, { version: `v${++version}` }).rerun, [], 'once per hold');
       db.tick(1);
@@ -342,4 +343,41 @@ test('after the one rerun fails, the next hold is longer than the one before, ca
   }
   assert.ok(doubled);
   assert.equal(prev, 86_400_000, 'capped at a day');
+});
+
+test('a step held for a day runs at most twice in that day across 72 engine versions 20 minutes apart', async () => {
+  const db = world();
+  let calls = 0;
+  const engine = engineOf(db, async () => { calls++; throw new Error('disk image is malformed in worktree'); }, false);
+  const run = startRun(db, 'S-1');
+  let res;
+  for (let i = 0; i < 30; i++) { res = await executeRun(db, run, engine); if (res.retryAt - db.now() >= 86_000_000) break; heldOut(db, res); assert.ok(resume(db, run)); }
+  assert.ok(res.retryAt - db.now() >= 86_000_000, 'held for a day');
+  const start = db.now(), tries = calls;
+  for (let v = 1; v <= 72; v++) {
+    db.tick(20 * 60_000);
+    mendWaits(db, { version: `v${v}`, recheck: 10 * 60_000 });
+    if (db.waitingStep(run)?.output?.until?.at <= db.now()) { assert.ok(resume(db, run)); res = await executeRun(db, run, engine); }
+  }
+  assert.equal(db.now() - start, 72 * 20 * 60_000);
+  assert.ok(calls - tries <= 2, `ran ${calls - tries} times in the day`);
+  assert.ok(calls - tries >= 1);
+});
+
+test('a held step whose failure has a fix done since its last try runs on the next new version', async () => {
+  const db = world();
+  let calls = 0;
+  const engine = engineOf(db, async () => { calls++; throw new Error('disk image is malformed in worktree'); }, false);
+  const run = startRun(db, 'S-1');
+  let res;
+  for (let i = 0; i < 30; i++) { res = await executeRun(db, run, engine); if (res.retryAt - db.now() >= 86_000_000) break; heldOut(db, res); assert.ok(resume(db, run)); }
+  assert.deepEqual(mendWaits(db, { version: 'v1' }).rerun, [run]);
+  assert.ok(resume(db, run)); await executeRun(db, run, engine);
+  db.tick(60_000);
+  assert.deepEqual(mendWaits(db, { version: 'v2' }).rerun, [], 'no fix yet: no rerun');
+  db.upsertTicket({ id: 'FX-1', source: 'local', title: 'Unblock S-1: its step could not finish', job: 'build' });
+  db.startRun({ id: 'FX-1#1', ticket: 'FX-1', job: 'build', lane: 'oss', ttl: 60_000, owner: 't' });
+  db.moveRun('FX-1#1', ['running'], 'done'); db.refreshStage('FX-1');
+  assert.equal(db.ticket('FX-1').stage, 'done');
+  assert.deepEqual(mendWaits(db, { version: 'v3' }).rerun, [run], 'the fix merged: it runs once on the next version');
 });
