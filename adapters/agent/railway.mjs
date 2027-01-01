@@ -233,11 +233,11 @@ export function railwayApi({ api = API, project, environment, service, token, fe
 // adapters.agent.secretVaults; reader: how a vault item is read (src/secrets.mjs opReader). paceMs: the least time between two ticks
 // that call Railway; the engine ticks about every two seconds, and one health read a cell each tick passed Railway's hourly limit
 // (src/engine.mjs sets it). A tick while Railway holds the calls (a 429) makes no call (cellTick), and the hold has one log line.
-export function railwayCells({ settings, finish = [], vaults = [], reader, fetch, run, wait, tries, now, paceMs = 0, log = () => {} }) {
+export function railwayCells({ settings, finish = [], vaults = [], reader, fetch, run, wait, tries, now, paceMs = 0, rescue = null, log = () => {} }) {
   let held = null, last = -Infinity;
   const read = guardedReader([{ env: 'RAILWAY_TOKEN', ...settings.token }], vaults, reader);
   const token = async () => (held ??= await read(settings.token));
-  const api = railwayApi({ ...settings, token, fetch, run, wait, tries, now, log: t => log(mask(t)) });
+  const api = Object.assign(railwayApi({ ...settings, token, fetch, run, wait, tries, now, log: t => log(mask(t)) }), rescue && { rescue });
   const say = t => log(mask(t));
   const tick = async (db, burst) => {
     if (db.now() - last < paceMs) return;
@@ -282,7 +282,7 @@ function gated(db, api, say) {
       throw Object.assign(e, { held: true });
     }
   };
-  return { template: api.template, head: api.head, changed: api.changed, takes: api.takes, start: g(api.start), health: g(api.health), stop: g(api.stop), list: g(api.list) };
+  return { template: api.template, head: api.head, changed: api.changed, takes: api.takes, start: g(api.start), health: g(api.health), stop: g(api.stop), list: g(api.list), rescue: api.rescue };
 }
 
 // The cell is told to stop: the next sweep asks Railway to remove it. A cell already told keeps its wait.
@@ -304,6 +304,8 @@ async function sweep(db, api, say, all = false) {
   const look = lost && (lost.nextAt ?? 0) <= now;
   if (!due.length && !look) return out;
   const asked = new Set();
+  // The cell's Pool Shark job records are fetched first, once for each cell. A fault is logged by the rescue and never keeps the cell.
+  for (const c of due) if (!c.rescued) { await Promise.resolve(api.rescue?.(c)).catch(() => {}); save(db, { ...c, rescued: true }); }
   for (const c of due) { try { await api.stop(c.id); asked.add(c.id); } catch (e) { if (e.held) throw e; say(`burst cell ${c.id} stop: ${e.message}`); } }
   let ids = null;
   try { ids = await api.list(); } catch (e) { if (e.held) throw e; say(`burst cells not read after their stop: ${e.message}`); }

@@ -206,3 +206,36 @@ test('the engine reads Railway at most once every 30 seconds', async () => {
     assert.equal(made.adapters.agent.cells.paceMs, 30_000, 'the live engine sets the pace');
   } finally { await s.close(); }
 });
+
+test('a cell removal reads the cell records first, and a failed read still removes the cell', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst, tick } = world();
+    const seen = [];
+    const mine = rescue => railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN, rescue });
+    const p = mine(async c => { seen.push({ id: c.id, stopsBefore: s.ops('cellStop') }); });
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const id = burstCells(db)[0].id;
+    await p.stopNow(db, 'by hand');
+    assert.deepEqual(seen, [{ id, stopsBefore: 0 }], 'the records are read once, before the delete');
+    assert.ok(s.ops('cellStop') >= 1);
+  } finally { await s.close(); }
+});
+
+test('a rescue that fails holds nothing: the cell is still removed', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst, tick } = world();
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN, rescue: async () => { throw new Error('no answer'); } });
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const r = await p.stopNow(db, 'by hand');
+    assert.ok(r.cells.length === 1 && r.cells.every(c => c.gone), 'the cell is removed');
+    assert.equal(s.ops('cellStop'), 1);
+  } finally { await s.close(); }
+});

@@ -19,12 +19,29 @@ export const cellIdOf = env => env?.RAILWAY_SERVICE_ID || null;
 // What the cell sends, as it is set: false when the address or the token is missing.
 export const recordsSet = env => !!(addressOf(env) && env?.CELL_ENGINE_TOKEN && cellIdOf(env));
 
+// The branches each job pushed, by its caller: one line of pushed.jsonl for each job that pushed. A record takes the union for its caller.
+export function notePushed(stateDir, caller, branches) {
+	const list = (branches ?? []).filter(b => typeof b === 'string' && b);
+	if (!list.length) return;
+	try { fs.mkdirSync(stateDir, { recursive: true }); fs.appendFileSync(path.join(stateDir, 'pushed.jsonl'), `${JSON.stringify({ caller, branches: list })}\n`); } catch { /* the record then says it pushed none */ }
+}
+function pushedBy(stateDir) {
+	const by = new Map();
+	let text = '';
+	try { text = fs.readFileSync(path.join(stateDir, 'pushed.jsonl'), 'utf8'); } catch { /* none pushed */ }
+	for (const l of text.split('\n')) {
+		try { const d = JSON.parse(l); if (typeof d?.caller === 'string' && Array.isArray(d.branches)) by.set(d.caller, [...new Set([...(by.get(d.caller) ?? []), ...d.branches])]); } catch { /* not a line */ }
+	}
+	return by;
+}
+
 export function linesOf(stateDir, place, machine) {
+	const pushed = pushedBy(stateDir);
 	let files = [];
 	try { files = fs.readdirSync(stateDir).filter(f => /^runs-.*\.jsonl$/.test(f)); } catch { /* no records yet */ }
 	const out = [];
 	for (const f of files) for (const l of fs.readFileSync(path.join(stateDir, f), 'utf8').split('\n')) {
-		try { const d = JSON.parse(l); if (d && typeof d.caller === 'string') out.push(JSON.stringify({ ...d, place, machine })); } catch { /* not a record */ }
+		try { const d = JSON.parse(l); if (d && typeof d.caller === 'string') out.push(JSON.stringify({ ...d, pushed: pushed.get(d.caller) ?? [], place, machine })); } catch { /* not a record */ }
 	}
 	return out.join('\n');
 }

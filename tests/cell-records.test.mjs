@@ -27,7 +27,7 @@ test('the records go as place railway, machine = cell id, with the engine token'
 	assert.deepEqual(r, { sent: true });
 	assert.equal(calls[0].url, 'http://engine.example:7422/poolshark/records/railway/svc-made-up');
 	assert.equal(calls[0].o.headers.authorization, `${'Bearer'} ${env.CELL_ENGINE_TOKEN}`);
-	assert.deepEqual(JSON.parse(calls[0].o.body.trim()), { ts: '2026-01-01T00:00:00Z', caller: 'of:T-1', place: 'railway', machine: 'svc-made-up' });
+	assert.deepEqual(JSON.parse(calls[0].o.body.trim()), { ts: '2026-01-01T00:00:00Z', caller: 'of:T-1', pushed: [], place: 'railway', machine: 'svc-made-up' });
 });
 
 test('a failed send is logged with the cell id and the first error line, and does not throw', async () => {
