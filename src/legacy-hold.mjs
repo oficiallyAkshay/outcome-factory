@@ -27,4 +27,5 @@ export function legacyHold(db, t, get = id => db.ticket(id)) {
 }
 
 // The words for one line of an outcome, or null: the line view of the API shows them.
-export const lineHeldText = (outcome, l) => (open(outcome) && heldLine(l) ? heldText([l.line]) : null);
+// A build ticket's own Done-when list is its filer's and holds nothing, so only an outcome's line says it (as src/line-proof.mjs newLines).
+export const lineHeldText = (outcome, l) => (open(outcome) && (!outcome.parent || outcome.job === 'review') && heldLine(l) ? heldText([l.line]) : null);

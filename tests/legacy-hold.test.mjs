@@ -143,3 +143,9 @@ test('the whole review has its own round cap, apart from the gaps looks', async 
   assert.equal(db.entries('G', 'question').length, 0, 'the whole review has had no round yet');
   assert.ok(db.children('G').some(k => k.title.includes('Whole fix')));
 });
+
+test("a build ticket's own lines are never called held", () => {
+  const line = { line: 1, state: 'open', proof: null };
+  assert.equal(lineHeldText({ stage: 'ready', parent: 'O-1', job: 'build' }, line), null);
+  assert.match(lineHeldText({ stage: 'ready', parent: null, job: 'review' }, line), /needs refiling/);
+});
