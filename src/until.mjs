@@ -41,7 +41,7 @@ export const HOLD_MAX = 24 * 3600_000;
 export const holdWait = (n, base) => backoff(n, base, HOLD_MAX);
 
 // At start, a new engine version runs each step held on a failure once more (the release may hold its fix): its wait becomes a time
-// of now, and the runner runs a failure with no question again. A failure on its own question waits for that answer (an answer of
+// of now, and the runner runs a failure with no question again, at most once per hold. A failure on its own question waits for that answer (an answer of
 // "Drop it" must still drop it). Returns { rerun } (run ids).
 export function mendWaits(db, { version, holdGone } = {}) {
   const rerun = [];
@@ -52,7 +52,9 @@ export function mendWaits(db, { version, holdGone } = {}) {
     if (!held) continue;
     const out = held.output ?? {};
     const own = out.asked != null && !out.joins;
-    if (fresh && out.failure && !own) {
+    // Once per hold: the rerun is marked on the step, so a later new version inside the same hold keeps its stored until. A rerun that
+    // fails again stores the next hold with no mark, so that hold may run once more on the next version.
+    if (fresh && out.failure && !own && out.rerun == null) {
       const { asked, joins, until, ...rest } = out;
       db.setStep(r.id, held.id, 'waiting', { ...rest, rerun: String(version), until: time(db.now()) });
       rerun.push(r.id);
