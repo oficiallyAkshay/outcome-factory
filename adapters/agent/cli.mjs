@@ -25,7 +25,7 @@ import { failsOnPlace, placesLeft, nonFastForward, pushCheckFaults, keepPushFaul
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PUSH_BEHIND, PACKTRY, PACK_TRIES, NO_ROOM, HELPER_PICTURES } from './remote.mjs';
 import { isAway as awayHost, keptHost, farKey, cellIdOf } from '../hosts.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
-import { landsLater, onlyLands, designsOnly, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
+import { landsLater, onlyLands, designsOnly, landTo, currentLanding, shipsheetLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { spillVars } from './public-gate.mjs';
 import { readLimiter } from './write-turn.mjs';
 import { isEnabled } from '../../src/limiter.mjs';
@@ -679,6 +679,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A run with no repository gets its kept files as its folder.
       if (own && !wt && db?.entries && ticket?.id) handover = (await resumeFolder({ db, run: runId, ticket, folder: own, saved: was, instructions, last, copy: cfg.copy })).handover;
       const folder = dir ?? own ?? cwd ?? repo;
+      landing = shipsheetLanding(landing, shipsheetOf(folder)); // a Shipsheet repository gets the change-file text, never the Kind: lines
+      instructions = currentLanding(instructions, landing);
       // A start after a saved stop always leaves its record, even with no worktree or folder of its own (a kill that saved no head).
       if (was && db?.entries && ticket?.id && runId) ensureResumed({ db, run: runId, ticket, saved: was, instructions, last });
       const needsBrowser = [...needsOf(db ?? { kv: () => null }, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])].some(n => hasBrowserNeed([n]));

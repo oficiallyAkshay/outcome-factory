@@ -36,3 +36,9 @@ export const mayLand = (db, run) => !!db.meta(`${LANDS}${run}`);
 // A repository set up with another branch or remote than main and origin: the landing texts name those two, so this line comes after them.
 export const landTo = (text, { base, remote } = {}) => ((base && base !== 'main') || (remote && remote !== 'origin')) && String(text).includes(LAND_MARK)
   ? `${text}\nIn this repository the work lands on the branch ${base ?? 'main'} of the remote ${remote ?? 'origin'}: use these wherever a step says main or origin, and give \`gh pr create\` the option \`--base ${base ?? 'main'}\`.` : text;
+
+// A repository with a Shipsheet settings file (.shipsheet/settings.json) takes the change file as the only form: the pull request body
+// holds no Kind:, Title:, Note: or Picture: order. The body sentence of step 2 is swapped; a repository with no such file keeps the text.
+const BODY_RULE = /Its body says in plain words what changed, and holds the line[\s\S]*?(?= When you made screenshots)/;
+export const SHIPSHEET_BODY = 'Its body says in plain words what changed. This repository uses Shipsheet: commit a change file under `.shipsheet/changes/` in the same pull request (front matter of kind, title, note and picture, then the developer text), or, when the change touches only files listed in `.shipsheet/not-shipped`, no change file. The gate fails a pull request that changes another file and adds none, whatever its body says; the body holds no description lines for the kind or the note.';
+export const shipsheetLanding = (text, shipsheet) => shipsheet && typeof text === 'string' ? text.replace(BODY_RULE, () => SHIPSHEET_BODY) : text;
