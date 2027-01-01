@@ -43,7 +43,8 @@ export function board(path) {
   const tickets = [], cards = [];
   db.tx(() => {
     for (let g = 0; g < OUTCOMES; g++) {
-      db.upsertTicket({ id: `G-${g}`, source: 'test', title: `outcome ${g}`, job: 'review', intent: 'open', body: OUTCOME_BODY });
+      // The outcomes of the live board were made before every line got its own proof (src/line-proof.mjs): old data, so their lines hold none. `created: 0` says so.
+      db.upsertTicket({ id: `G-${g}`, source: 'test', title: `outcome ${g}`, job: 'review', intent: 'open', created: 0, body: OUTCOME_BODY });
       for (let k = 0; k < PER_OUTCOME; k++) {
         const id = `K-${g}-${k}`, n = g * PER_OUTCOME + k;
         const closed = (n % 100) / 100 < CLOSED_SHARE;

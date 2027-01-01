@@ -17,11 +17,13 @@ export const heldText = lines => `needs refiling: line${lines.length > 1 ? 's' :
 
 // The hold of ticket t, as a hold reason of src/router.mjs holdReason, or null. An outcome's review waits while any of its lines is
 // held; a ticket under an outcome waits while a line it serves is held. A ticket with its own run open is never held here: the hold
-// stops new starts, never a run that goes on. get reads a ticket by id.
-export function legacyHold(db, t, get = id => db.ticket(id)) {
+// stops new starts, never a run that goes on. get reads a ticket by id. memo keeps the held lines of each outcome for one pass over the
+// board, so a board of thousands of tickets reads each outcome's lines once, not once for every ticket under it.
+export function legacyHold(db, t, get = id => db.ticket(id), memo = null) {
+  const held = o => { if (!memo) return heldLines(db, o); if (!memo.has(o.id)) memo.set(o.id, heldLines(db, o)); return memo.get(o.id); };
   const serves = [t.line].flat().filter(Number.isInteger);
-  const lines = t.job === 'review' ? heldLines(db, t) : [];
-  if (!lines.length && t.parent && serves.length) lines.push(...heldLines(db, get(t.parent)).filter(n => serves.includes(n)));
+  const lines = t.job === 'review' ? [...held(t)] : [];
+  if (!lines.length && t.parent && serves.length) { const parent = get(t.parent); if (parent) lines.push(...held(parent).filter(n => serves.includes(n))); }
   if (!lines.length || db.openRuns().some(r => r.ticket === t.id)) return null;
   return { code: HELD_CODE, text: heldText(lines), lines };
 }

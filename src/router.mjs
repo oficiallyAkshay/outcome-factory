@@ -107,7 +107,7 @@ export function holdReason(db, t, ctx) {
   const unfiled = t.job === 'review' ? unservedLines(db.lines(t.id), kids) : []; // the view keeps each outcome's lines until a line is written
   if (unfiled.length) return { code: 'unfiled', text: `${NOT_FILED}: line${unfiled.length > 1 ? 's' : ''} ${unfiled.join(', ')} ${unfiled.length > 1 ? 'have' : 'has'} no session ticket`, lines: unfiled };
   // A line with no proof (old data) holds its outcome's review and every ticket that serves it, until the line gets a proof (src/legacy-hold.mjs).
-  const held = legacyHold(db, t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)));
+  const held = legacyHold(db, t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), ctx ? (ctx.refiles ??= new Map()) : null);
   if (held) return held;
   // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
   // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
