@@ -51,8 +51,8 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
     // The work of a run on this machine could not be saved on its branch (src/controller.mjs placedAway): it cannot move to the free slot.
     if (db.alarmed(`handoff:${r.id}`).count) { held.push({ run: r.id, ticket: r.ticket, why: 'its work could not be saved on its branch, so it cannot move to the free slot' }); continue; }
     // A ticket the router holds (a blocker, a stream that is off, a gate) starts nothing, so its old slot mark is no wait for a free slot (src/controller.mjs mayGo).
-    // A filing job and a proof check ask no hold of their ticket.
-    const hold = r.job === 'filing' || r.job === 'proof-check' || !step || !resumesIntoWork(db, r, step) ? null : readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
+    // A filing job, a proof check and a waiting run ask no hold of their ticket.
+    const hold = r.job === 'filing' || r.job === 'proof-check' || r.job === 'waiting' || !step || !resumesIntoWork(db, r, step) ? null : readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
     if (hold) { held.push({ run: r.id, ticket: r.ticket, why: hold.text }); continue; }
     const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = (hotHere && HERE_JOBS.has(r.job) ? [homeKey(), ...open] : open).filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? isHome(p) : isHome(p) ? mayHere(db, r.id, remote) : !failed.has(hostOf(p).place)));
     if (!its.length) continue;

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.26.0",
+    "version": "0.27.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -4997,6 +4997,144 @@
                     "alive": { "type": "boolean" },
                     "pass": { "type": ["integer", "null"], "description": "When the last pass ended, in milliseconds since 1970; 0 before the first." },
                     "passAgeMs": { "type": ["integer", "null"], "description": "How old the last pass is; null before the first." }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/waiting": {
+      "get": {
+        "summary": "What each proof line that is not met waits on, from the kept answers of the waiting runs.",
+        "responses": {
+          "200": {
+            "description": "The lines, by \"<outcome>:<line>\". A line with no entry yet is still being worked out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "made",
+                    "lines"
+                  ],
+                  "properties": {
+                    "made": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "When the newest answer was kept (ms), or null when none is."
+                    },
+                    "lines": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "blocked",
+                          "rows"
+                        ],
+                        "properties": {
+                          "blocked": {
+                            "type": "boolean",
+                            "description": "No reading before the first row arrives can move the value."
+                          },
+                          "rows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "what",
+                                "url",
+                                "ticket",
+                                "line",
+                                "state",
+                                "expected",
+                                "exact",
+                                "resolves"
+                              ],
+                              "properties": {
+                                "what": {
+                                  "type": "string",
+                                  "description": "What the line waits on, in plain words."
+                                },
+                                "url": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "A GitHub address: the file that schedules or does it, a pull request or a release."
+                                },
+                                "ticket": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The open ticket it waits on."
+                                },
+                                "line": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ],
+                                  "description": "That ticket's Done-when line, when it is one."
+                                },
+                                "state": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The ticket's stage as a letter: r running, q waiting, n ready or new, d done, x stopped."
+                                },
+                                "expected": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ],
+                                  "description": "When it is due (ms). Worked out by the engine from a declared clock schedule when exact, else an estimate."
+                                },
+                                "exact": {
+                                  "type": "boolean"
+                                },
+                                "purpose": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "job": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "runsOn": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "schedule": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The schedule in words (\"every day 9:30 AM UTC\", \"every 2 hours\")."
+                                },
+                                "resolves": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "description": "The failing items of the last reading this row brings."
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
                   }
                 }
               }

@@ -40,6 +40,7 @@ import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { REPORT_JOB } from './report.mjs';
+import { WAITING_JOB } from './waiting.mjs';
 import { keyless, CANCEL_CAUSES, ticketOver, FINISHED_RUN } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
@@ -1466,8 +1467,9 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   // cannot be stored never ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step waits with its failure
   // and no question, the next pass asks again (runJob), and one engine alarm names the fault. A run taken over is left to its new job.
   let sid;
-  // A proof check that failed asks no one (src/proof-read.mjs): its run ends failed, and the next check reads the proofs again.
-  if (res.state === 'failed' && run.job === PROOF_JOB && !cancelled && !lost) res = { ...res, dropped: true };
+  // A proof check that failed asks no one (src/proof-read.mjs): its run ends failed, and the next check reads the proofs again. So does
+  // a waiting run (src/waiting.mjs): its outcome is asked again after the wait.
+  if (res.state === 'failed' && (run.job === PROOF_JOB || run.job === WAITING_JOB) && !cancelled && !lost) res = { ...res, dropped: true };
   try {
     if (res.state === 'failed' && !res.dropped && !cancelled && !lost) {
       sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? db.runSteps(runId).filter(s => s.state === 'waiting').at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
@@ -1507,7 +1509,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     // A review that wrote more work or asked keeps its outcome open (a keepOpen step output): it waits for its
     // children or the answer. The derived stage reads that. Work the owner put off is parked and not done: no pull request of the ticket
     // ever merged, and the run gave no finished work (a "Not now" to a side question, with the rest done, ends done).
-    const parked = ![PROOF_JOB, REPORT_JOB, engine.adapters?.tracker?.parentJob ?? 'review'].includes(run.job) && db.pr(runId) === null && !mergesOf(db, ticket.id).length
+    const parked = ![PROOF_JOB, REPORT_JOB, WAITING_JOB, engine.adapters?.tracker?.parentJob ?? 'review'].includes(run.job) && db.pr(runId) === null && !mergesOf(db, ticket.id).length
       && !db.runSteps(runId).some(s => gaveWork(s.output)) && (putOff(db, ticket.id) || putOffTicket(db, ticket.id));
     if (parked) park(db, ticket.id);
     finishRun(db, runId, 'done', parked);

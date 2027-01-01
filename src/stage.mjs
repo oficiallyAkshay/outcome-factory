@@ -97,8 +97,8 @@ export function openQuestionRows(raw, ids = null) {
 }
 
 // A done report's run (src/report.mjs) works on an outcome that is already closed, and a proof check (src/proof-read.mjs) only reads
-// its proofs: neither moves the outcome's stage.
-const SIDE = `coalesce(job, '') NOT IN ('report', 'proof-check')`;
+// its proofs, and a waiting run (src/waiting.mjs) only names what its lines wait on: none moves the outcome's stage.
+const SIDE = `coalesce(job, '') NOT IN ('report', 'proof-check', 'waiting')`;
 export function stageFacts(raw, ids = null) {
   const only = ids ? `AND ticket IN (${ids.map(() => '?').join(',')})` : '';
   const args = ids ?? [];

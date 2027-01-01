@@ -168,9 +168,9 @@ function fromRepo(facts, ids, l, ev) {
 // Whether an event that wakes line `l`'s trigger `t` arrived after `since`: in the store for the outcome or a ticket under it (a
 // GitHub event, by fromRepo), or a run of one of them that ended.
 function heard(db, outcome, ids, t, since, l) {
-  if (t.event === 'run-ended') { // a proof check's own run never wakes one
+  if (t.event === 'run-ended') { // a proof check's own run never wakes one, nor a waiting run
     const last = db.lastEnds?.();
-    return ids.some(id => (last ? last.get(id) > since : db.runsOf(id).some(r => r.job !== 'proof-check' && ENDED.has(r.state) && r.ended > since)));
+    return ids.some(id => (last ? last.get(id) > since : db.runsOf(id).some(r => r.job !== 'proof-check' && r.job !== 'waiting' && ENDED.has(r.state) && r.ended > since)));
   }
   const github = GITHUB_EVENTS.includes(t.event), facts = repoFacts(db, outcome, l);
   return db.eventsOf(github ? null : ids, since).some(ev => typedEvent(ev) === t.event

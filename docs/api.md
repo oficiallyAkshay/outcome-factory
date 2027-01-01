@@ -807,6 +807,27 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 `proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check takes one slot of this Mac and one of its work stream, and waits while either has none. `outcome-factory proof waits` prints the newest 20.
 
+## Waiting on
+
+`GET /api/waiting` gives what each proof line that is not met waits on, for every open outcome:
+
+```json
+{
+  "made": 1767225600000,
+  "lines": {
+    "G-1:2": { "blocked": false, "rows": [
+      { "what": "The nightly count", "url": "https://github.com/o/r/blob/HEAD/jobs/count.yml#L4", "ticket": null, "line": null, "state": null,
+        "expected": 1767260400000, "exact": true, "purpose": "Counts the posts", "job": "count", "runsOn": "a cloud host", "schedule": "every day 9:30 AM UTC", "resolves": [] },
+      { "what": "Posts get their reads", "url": null, "ticket": "G-7", "line": 1, "state": "r", "expected": null, "exact": false, "resolves": [] }
+    ] }
+  }
+}
+```
+
+One run of the side job `waiting` asks for one outcome (`src/waiting.mjs`): code gathers the facts of its lines, an agent on the cheapest model that passes reads them and the outcome's repository (`index/waiting.md`, or the engine's own copy), and code checks and keeps the answer in the store, so a restart asks nothing again. A row must link to something real (a file of the repository that is there, a GitHub address, or an open ticket of the facts); any other row is thrown away. `expected` is worked out by the engine from the clock schedule the file declares (`exact`), or is an estimate the agent gave for a job that repeats, kept only while it is ahead. A line with no row says why, by code: its work stream is off, the outcome is behind a stop sign, or the outcome only watches and its next look has a time.
+
+An outcome is asked again only when its facts change (the failing items, its open tickets and their stages, how the last read went), when a time an answer named has passed, or a ticket it named is closed; with nothing changed, every 6 hours; never more than once each 30 minutes. At most 2 waiting runs work at once, beside the slots, and none starts while a ticket or a proof check waits for a place. The route reads only the kept answers, never the ticket list. `state` is the named ticket's stage now. It is new in API 0.27.0; an older engine answers 404 and the page shows no rows.
+
 ## Throughput
 
 `GET /api/throughput` gives every figure the Home page needs in one read, so a phone on a mobile network reads the board's tickets and run history no more. It is under 50 KB on a board of 5,000 tickets and answers in under 200 ms. The queue is played forward in the scheduler's own order (Urgent first, then the [work stream order](reference/lanes.md#which-stream-starts-first), the outcome's turn and the ticket's rank), with each place's slots, the machine total and the blockers. Each ticket takes the measured slot hours of its job, so every hour is an estimate that moves as work finishes. The answer is kept with the board and built again when the board changes.
