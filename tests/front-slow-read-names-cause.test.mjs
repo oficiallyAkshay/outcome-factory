@@ -44,5 +44,6 @@ test('a read over 100 ms is recorded as a slow row with the process that answere
 test('a window time row takes a why only from the list', () => {
   const row = { at: 1, kind: 'slow', ms: 150, ok: true, what: 'GET tickets', by: 'reader' };
   assert.equal(check({ ...row, why: 'reader-busy' }, 4).why, 'reader-busy');
+  assert.equal(check({ ...row, why: 'front-loop' }, 4).why, 'front-loop');
   assert.throws(() => check({ ...row, why: 'bad' }, 4), /why is one of/);
 });
