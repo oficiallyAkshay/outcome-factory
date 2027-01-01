@@ -14,7 +14,8 @@ const tracker = () => ({ name: 'fake', create: async t => ({ ...t, id: 'N-1' }) 
 // The child's round 2 was decided by the engine, not by him.
 function setup() {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY(['Shots of each page', 'Old export kept']) });
+  // Old data (created: 0): its lines have no proof, the only lines a review settles (a line with a proof is the proof check's).
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', created: 0, body: BODY(['Shots of each page', 'Old export kept']) });
   filed(db, 'G');
   const ask = (ticket, round, text, choice, decided) => {
     db.addEntry({ ticket, kind: 'question', round, key: `q:${ticket}:${round}`, body: { text } });

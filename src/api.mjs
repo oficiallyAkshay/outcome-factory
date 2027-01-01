@@ -778,8 +778,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const p = B.place.get(outcomeKey(t));
     return { heldBy: holdersOf(store, t, B, byId), lane: p?.lane ?? null, ...(p && isHead(t) ? { order: p.pos, holdsWork: holdsWork(t, B) } : {}) };
   };
-  // The holds that keep a review from starting whatever its time: until one lifts, the outcome has no next review time.
-  const HELD = new Set(['signed', 'intent', 'question', 'unfiled', 'billing', 'tracker', 'no-stream', 'nojob', 'norepo', 'tworepos', 'unknownrepo']);
+  // The holds that keep a review from starting whatever its time: until one lifts, the outcome has no next review time. `refile`: a
+  // line with no proof holds the review until it gets one (src/legacy-hold.mjs).
+  const HELD = new Set(['signed', 'intent', 'question', 'unfiled', 'refile', 'billing', 'tracker', 'no-stream', 'nojob', 'norepo', 'tworepos', 'unknownrepo']);
   const offLane = id => { const l = [...L.lanes, ...L.pools].find(x => x.id === id); return !!l && modeOf(l) === 'off'; };
   // Each line of an open outcome review carries `nextLook`: the time of its next look (src/gap-lines.mjs lineLooks), or null.
   const withLooks = (ls, t, held) => {
