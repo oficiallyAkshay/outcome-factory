@@ -251,7 +251,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
     const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain, warmOffset: slots.indexOf(slot) === 3 ? LIST_EVERY_MS / 2 : 0 }, resourceLimits: THREAD_LIMITS });
-    me.on('message', m => { if (m.type === 'building') setBuilding(slot, m.on); else if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
+    me.on('message', m => { if (m.type === 'building') setBuilding(slot, m.on); else if (m.type === 'up') { slot.up = true; slot.wasUp = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
     me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
     me.on('exit', () => {
@@ -509,7 +509,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const server = createServer((req, res) => {
     try {
       const url = new URL(req.url, 'http://x'), p = url.pathname, host = req.headers.host ?? '';
-      if (req.method === 'GET' && ticketReader && slots.length && !slots.some(x => x.up) && !req.waitedForReader && (HELD_TICKET.test(p) || READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || p === '/api/tickets')) {
+      if (req.method === 'GET' && ticketReader && slots.some(x => x.wasUp) && !slots.some(x => x.up) && !req.waitedForReader && (HELD_TICKET.test(p) || READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || p === '/api/tickets')) {
         req.waitedForReader = true; req.waitStart = Date.now(); req.readTrace = { down: true };
         return void waitForReader().then(() => { if (!slots.some(x => x.up)) fellBack(p, 'no reader thread is up'); server.emit('request', req, res); });
       }
