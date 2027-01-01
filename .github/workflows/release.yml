@@ -98,6 +98,7 @@ jobs:
         uses: outcome-factory/shipsheet@6748a7b7862c8c41d087d127a18459c1068ce9b7
         with:
           mode: release
+          also: ${{ github.repository }}-web # the app repository: its merged pull requests send notes too
           target: ${{ env.RELEASE_COMMIT }}
           done: ${{ steps.outcomes.outputs.done }}
           cancelled: ${{ steps.outcomes.outputs.cancelled }}
