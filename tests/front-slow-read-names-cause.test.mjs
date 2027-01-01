@@ -1,0 +1,48 @@
+// A read the front answers in more than 100 ms is told to the engine as a `slow` window time row that names what it waited on, so the cause of
+// each slow read is read from the record, not guessed. A row with a `why` outside the list is refused.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer, request } from 'node:http';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+import { createFront } from '../src/front.mjs';
+import { check } from '../src/window-times.mjs';
+
+const TOKEN = 'slow-token';
+const call = (port, path) => new Promise((ok, no) => {
+  const req = request({ port, path, method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${TOKEN}` } }, res => { res.resume(); res.on('end', () => ok(res)); });
+  req.on('error', no); req.end();
+});
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+test('a read over 100 ms is recorded as a slow row with the process that answered and what it waited on', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-slow-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db'), times = join(dir, 'state', 'window-times.jsonl');
+  const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, windowTimes: times });
+  const wrapped = createServer((req, res) => { if (req.url.startsWith('/api/integrations')) return void setTimeout(() => api.emit('request', req, res), 250); api.emit('request', req, res); });
+  await new Promise(ok => wrapped.listen(socket, ok));
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, log: () => {} });
+  await new Promise(ok => front.listen(0, '127.0.0.1', ok));
+  front.start();
+  try {
+    for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
+    const port = front.address().port;
+    await call(port, '/api/lanes'); // fast: no row
+    await call(port, '/api/integrations'); // the engine takes 250 ms
+    for (let i = 0; i < 50 && !existsSync(times); i++) await wait(100);
+    const rows = readFileSync(times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    assert.equal(rows.length, 1, 'one row: the slow read');
+    assert.equal(rows[0].kind, 'slow'); assert.equal(rows[0].ok, true); assert.equal(rows[0].what, 'GET integrations');
+    assert.equal(rows[0].by, 'engine'); assert.equal(rows[0].why, 'engine'); assert.ok(rows[0].ms >= 100);
+  } finally {
+    const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a window time row takes a why only from the list', () => {
+  const row = { at: 1, kind: 'slow', ms: 150, ok: true, what: 'GET tickets', by: 'reader' };
+  assert.equal(check({ ...row, why: 'reader-busy' }, 4).why, 'reader-busy');
+  assert.throws(() => check({ ...row, why: 'bad' }, 4), /why is one of/);
+});

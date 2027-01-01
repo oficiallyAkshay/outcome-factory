@@ -1,0 +1,1 @@
+The front now records each read it answers in over 100 ms as a slow window time row (kind slow) that names the process that answered it and what it waited on (reader busy, reader building, fell back to the engine, or the engine), so the cause of each slow read is read from the record.
