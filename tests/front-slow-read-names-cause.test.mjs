@@ -69,7 +69,7 @@ test('a slow row may carry the split of its time: what the reader took and what 
 test('a window read route answered by the engine names why the reader was not asked', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-slow-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db'), times = join(dir, 'state', 'window-times.jsonl');
   const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, windowTimes: times });
-  const wrapped = createServer((req, res) => { if (req.url.startsWith('/api/stats')) return void setTimeout(() => api.emit('request', req, res), 250); api.emit('request', req, res); });
+  const late = new Set(), wrapped = createServer((req, res) => { if (req.url.startsWith('/api/stats')) return void late.add(setTimeout(() => api.emit('request', req, res), 250)); api.emit('request', req, res); });
   await new Promise(ok => wrapped.listen(socket, ok));
   const front = createFront({ socket, token: TOKEN, db: file, ticketReader: false, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
@@ -82,6 +82,6 @@ test('a window read route answered by the engine names why the reader was not as
     for (let i = 0; i < 50 && rowsOf().length < 1; i++) await wait(100);
     assert.equal(rowsOf()[0]?.why, 'not-owner');
   } finally {
-    const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
+    for (const t of late) clearTimeout(t); const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -71,6 +71,17 @@ export function record(file, batch, { jobs = 0, rename = renameSync } = {}) {
 }
 
 // The window reads the engine must never answer (the reader does, src/read-routes.mjs): a row that names one of them answered `by: engine` at 4 or more jobs is a fallback.
-export const READER_ROUTES = ['stats', 'runs', 'cells', 'questions', 'meters', 'config', 'next', 'lanes'];
+export const READER_ROUTES = ['stats', 'runs', 'cells', 'questions', 'meters', 'config', 'next', 'lanes', 'tickets', 'tickets/{id}'];
 export const FALLBACK_JOBS = 4;
 export const fallbackRoute = r => r && r.by === 'engine' && (r.kind === 'read' || r.kind === 'slow') && typeof r.what === 'string' ? READER_ROUTES.find(x => r.what === `GET ${x}`) ?? null : null;
+
+// The process that answered each read route at 4 or more jobs: { route: { reader, kept, engine, unnamed } }, counted from the kept rows, so the proof reads which process answered.
+export function answeredBy(rows, minJobs = FALLBACK_JOBS) {
+  const out = {};
+  for (const r of rows) {
+    if (r.kind !== 'read' || !r.ok || (r.jobs ?? 0) < minJobs || typeof r.what !== 'string' || !r.what.startsWith('GET ')) continue;
+    const t = out[r.what.slice(4)] ??= { reader: 0, kept: 0, engine: 0, unnamed: 0 };
+    t[ANSWERED_BY.includes(r.by) ? r.by : 'unnamed']++;
+  }
+  return out;
+}

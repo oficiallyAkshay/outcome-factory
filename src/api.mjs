@@ -40,7 +40,7 @@ import { homeRead } from './home-read.mjs';
 import { plan as throughputPlan, pace as throughputPace, filedWhileJudging, finishedOutcomes, expectedExtra, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
-import { record as recordWindowTimes, load as loadWindowTimes, KINDS as WINDOW_KINDS, fallbackRoute, FALLBACK_JOBS } from './window-times.mjs';
+import { record as recordWindowTimes, load as loadWindowTimes, KINDS as WINDOW_KINDS, fallbackRoute, answeredBy, FALLBACK_JOBS } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
@@ -1615,7 +1615,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const kind = url.searchParams.get('kind'), minJobs = Number(url.searchParams.get('minJobs') ?? 0), misses = url.searchParams.get('misses'), limit = Math.min(Number(url.searchParams.get('limit') ?? 200) || 200, 1000);
       if (kind && !WINDOW_KINDS.includes(kind)) throw httpError(400, `kind is one of ${WINDOW_KINDS.join(', ')}`);
       const rows = loadWindowTimes(windowTimes).filter(r => (!kind || r.kind === kind) && (r.jobs ?? 0) >= minJobs && (misses === null || !r.ok || r.ms > Number(misses)));
-      json(res, 200, { rows: rows.slice(-limit), total: rows.length, fellBack: Object.fromEntries(fellBack) });
+      json(res, 200, { rows: rows.slice(-limit), total: rows.length, fellBack: Object.fromEntries(fellBack), answeredBy: answeredBy(loadWindowTimes(windowTimes)) });
     } },
     { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
     { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {

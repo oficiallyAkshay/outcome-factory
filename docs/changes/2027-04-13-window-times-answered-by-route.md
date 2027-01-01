@@ -1,0 +1,1 @@
+The live window times now count, for each read route at 4 or more jobs, the reads the reader, the kept copy and the engine answered, and the engine fall-back alarm covers the ticket list and one ticket too.
