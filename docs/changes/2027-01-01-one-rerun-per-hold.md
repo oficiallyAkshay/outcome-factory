@@ -1,0 +1,1 @@
+A new engine version runs a held failed step again at most once per hold: the rerun is marked on the step, a later version inside the same hold keeps the stored wait, and a rerun that fails again still doubles the next hold up to a day.
