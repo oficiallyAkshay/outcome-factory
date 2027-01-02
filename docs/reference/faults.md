@@ -67,7 +67,7 @@ A fault that returns files a new fix ticket by the normal path. The done fix sta
 
 ## The PostHog record of an audit
 
-An audit that reads PostHog gives a `posthog` object in its done RESULT line. The engine keeps it whole as one entry on the audit ticket, keyed by ticket and run. An object with a missing or wrong-typed field goes back to the audit once with the fault, as a bad `parts` list does. The object holds counts, versions, fingerprints and ticket ids only.
+An audit that reads PostHog gives a `posthog` object in its done RESULT line. The engine keeps it whole as one entry on the audit ticket, keyed by ticket and run. An object with a missing or wrong-typed field goes back to the audit once with the fault, as a bad `parts` list does. The record is stored under the GitHub name of the ticket's repository, whether the audit gave its board key or its GitHub name; a `repo` that names another repository goes back the same way. The object holds counts, versions, fingerprints and ticket ids only.
 
 An audit of a listed repository that gives no `posthog` object keeps a record with `complete: false` and the gap "the audit gave no read", even when it is the first, so the count stops reading "no record yet".
 
