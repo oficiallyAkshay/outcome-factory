@@ -58,7 +58,9 @@ export const plantedAddress = (url, place) => `${url}${String(url).includes('?')
 // The browser, through puppeteer-core when it is installed beside the engine; the engine has no dependency of its own. Without it the
 // press is recorded as failed, so the count stays 0 and `--why` says so. The selectors are the app's: set under `chatPlant.selectors`.
 const PUPPETEER = 'puppeteer-core';
-export function browserDrive({ url, chrome = chromePath(), selectors = {}, load = () => import(PUPPETEER), pictures = null, serve = serveRelease } = {}) {
+// `token`: the engine writes none into the page it serves, so a fresh browser is signed out and every read answers 401, and the app draws no
+// planted question. The press sends the token (the engine's file token) with each call of its page.
+export function browserDrive({ url, chrome = chromePath(), selectors = {}, load = () => import(PUPPETEER), pictures = null, serve = serveRelease, token = null } = {}) {
   const s = { ...pressSelectors(), ...selectors };
   return async ctx => {
     if (!url) throw new Error('chatPlant.url is not set');
@@ -76,6 +78,7 @@ export function browserDrive({ url, chrome = chromePath(), selectors = {}, load 
     };
     try {
       page = await browser.newPage();
+      if (token) await page.setExtraHTTPHeaders({ authorization: `Bearer ${token}` });
       if (ctx.held) {
         await page.setRequestInterception(true);
         page.on('request', r => { if (/\/api\/(questions\/[^/]+\/chat|chats\/[^/]+\/[^/]+)/.test(r.url()) && r.method() === 'GET') setTimeout(() => r.continue().catch(() => {}), ctx.holdMs); else r.continue().catch(() => {}); });

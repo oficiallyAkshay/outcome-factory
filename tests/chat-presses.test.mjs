@@ -340,6 +340,30 @@ test('a planted press on a pinned page whose field shows in 300 ms is counted th
   assert.equal(r.last, null); assert.equal(r.newest, null);
 });
 
+// The engine writes no token into the served page, so a browser the press opens is not signed in: every read is a 401 and the app draws no
+// planted question. The press sends the engine's file token with each call of its page.
+test('a planted press on the pinned page is counted because the press page is signed in with the file token', async () => {
+  const db = board(); let t = NOW - 30 * 900_000, headers = null;
+  const pinned = async () => ({ page: { source: 'pinned', commit: null, branch: null }, dir: null, behind: false });
+  const page = {
+    setRequestInterception() {}, on() {}, screenshot() {}, goto: async () => {}, evaluate: async () => {}, click: async () => {},
+    setExtraHTTPHeaders: async h => { headers = h; },
+    waitForSelector: async (sel, o) => { if (sel.startsWith('[data-question=') && !headers?.authorization) throw new Error('no element'); if (sel === '[data-chat-field]') t += 300; if (sel === '[data-chat-closed]' && !o?.hidden) await new Promise(() => {}); },
+    $eval: async () => 'v1', type: async () => {},
+  };
+  const load = async () => ({ default: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } });
+  const drive = browserDrive({ url: 'http://x:1', chrome: '/bin/chrome', load, token: 'file-token' });
+  for (let i = 0; i < 24; i++) { await plantedPress(db, ctx => drive(ctx), () => t, pinned); t += 900_000; }
+  assert.deepEqual(headers, { authorization: 'Bearer file-token' });
+  const r = chatOpens(db, t);
+  assert.ok(r.count > 0, r.why.join('\n'));
+  assert.equal(r.last, null); assert.equal(r.newest, null);
+  // Without the token the same page draws nothing and the press is a reset that --why names.
+  const db2 = board(); headers = null;
+  await plantedPress(db2, ctx => browserDrive({ url: 'http://x:1', chrome: '/bin/chrome', load, token: null, ...{} })({ ...ctx }), () => t, pinned).catch(() => {});
+  assert.equal(chatOpens(db2, t).count, 0);
+});
+
 // A real press from the app (an owner's press) that failed or never ended is no planted press: it resets nothing and adds nothing.
 test('a real press that failed, or never ended, does not reset the count of planted presses and is listed apart', () => {
   const db = board(); cases(db);
