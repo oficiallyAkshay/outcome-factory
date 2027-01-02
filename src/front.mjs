@@ -11,6 +11,7 @@
 // cannot judge, such as a job's own, goes on to the engine, which judges it again) and a write from a page of another origin than the
 // one it names. A request through a proxy, or for another Host, is passed on and the engine refuses or admits it as it does today.
 import { fileToken } from './claim.mjs';
+import { hedgedSave } from './hedged-save.mjs';
 import { createServer, request } from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { timingSafeEqual } from 'node:crypto';
@@ -427,7 +428,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // engine's one thread: that thread is held for 1 s or more by a board pass at 4 or more jobs, and the save waited behind it (1004 ms failed, 1002 ms and
   // 1327 ms live at 7 jobs, 2027-01-01). The reader keeps the frame rules and the wait for a held write lock (src/layout.mjs). The engine is told after the answer,
   // so it sends the `layout` event on its stream; a reader that is down, silent or failing leaves the save to the engine as before.
-  const LAYOUT_SAVE = /^\/api\/streams\/([^/]+)\/layout\/[^/]+\/[^/]+$/, LAYOUT_READER_MS = 350;
+  const LAYOUT_SAVE = /^\/api\/streams\/([^/]+)\/layout\/[^/]+\/[^/]+$/, SAVE_STEP_MS = 200, SAVE_LAST_MS = 700;
   // A ticket-answer save is confirmed the same way (7,336 ms live at 7 jobs, 2027-01-01: it waited behind a pass on the engine's thread). The answer is one event
   // written by the reader's connection; the controller reads it from the database, so the engine needs no word after it.
   const ANSWER_SAVE = /^\/api\/tickets\/[^/]+\/answer$/;
@@ -436,43 +437,41 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const parts = [];
     req.on('data', c => parts.push(c));
     req.on('end', () => {
-      const data = Buffer.concat(parts), order = [slots[3], ...slots].filter((x, i, all) => x?.up && all.indexOf(x) === i);
+      const data = Buffer.concat(parts), order = [slots[3], ...slots].filter((x, i, all) => x?.up && all.indexOf(x) === i).sort((x, y) => (x.busy > 0 || x.building ? 1 : 0) - (y.busy > 0 || y.building ? 1 : 0));
       const headers = { ...Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'content-length')), 'content-length': data.length };
-      let over = false, cap = null, at = 0;
+      let over = false;
       const viaEngine = () => {
-        if (over) return; over = true; clearTimeout(cap); req.saveWhy ??= 'reader-fell-back';
+        if (over) return; over = true; req.saveWhy ??= 'reader-fell-back';
         if (down()) return refuseAway(res, req);
         const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, a => { away = 0; res.writeHead(a.statusCode, clean(a.headers)); a.pipe(res); });
         guardSilence(up, res, req);
         up.on('error', e => { failed(e); if (!res.headersSent) refuse(res, 502, 'engine away'); });
         up.end(data);
       };
-      // Each reader thread gets LAYOUT_READER_MS, then the next one up is asked (the write is a set: the last one wins, so a second try changes nothing twice); the engine is asked only when none is left.
-      const tryReader = () => {
-        if (over) return;
-        const slot = order[at++];
-        if (!slot) return viaEngine();
-        let ended = false;
-        const next = () => { if (ended) return; ended = true; clearTimeout(cap); call.destroy(); tryReader(); };
-        cap = setTimeout(next, LAYOUT_READER_MS); cap.unref?.();
+      // The readers are asked one after another with no wait added (src/hedged-save.mjs): the next starts after SAVE_STEP_MS or at once when one fails, every try stays open,
+      // the first answer wins, and the engine is asked after SAVE_LAST_MS, so a save never waits for the readers one at a time (six busy ones held it 2.1 s).
+      // The write is a set or one event per round, so a second try changes nothing twice.
+      const tries = order.map(slot => (win, lose) => {
         const call = request({ socketPath: slot.socket, path: req.url, method: req.method, headers, agent: readerAgent }, a => {
           const out = [];
           a.on('data', c => out.push(c));
-          a.on('error', next);
+          a.on('error', lose);
           a.on('end', () => {
-            if (over || ended) return;
-            if (a.statusCode >= 500) return next();
-            over = ended = true; clearTimeout(cap);
+            if (a.statusCode >= 500) return lose();
+            if (over || !win()) return;
+            over = true;
             const body = Buffer.concat(out);
             res.writeHead(a.statusCode, { ...clean(a.headers), 'content-length': body.length, 'x-answered-by': 'front', 'x-saved-by': 'reader', ...awayHeaders() });
             res.end(body);
             if (a.statusCode === 200 && layout && !down()) sendToEngine('POST', `/api/streams/${layout[1]}/layout-saved`, {});
           });
         });
-        call.on('error', next);
+        call.on('error', lose);
         call.end(data);
-      };
-      tryReader();
+        return () => call.destroy();
+      });
+      const stopTries = hedgedSave(tries, { stepMs: SAVE_STEP_MS, lastMs: SAVE_LAST_MS, giveUp: viaEngine });
+      res.on('close', () => { if (!over) { over = true; stopTries(); } });
     });
   };
 
