@@ -60,7 +60,7 @@ const appPage = () => {
     goto: async u => { shown = new URL(u.split('#')[0]).searchParams.has('chatPlant'); },
     click: async sel => { if (!shown && /data-(question|proof)/.test(sel)) throw new Error(`No element found for selector: ${sel}`); },
     $eval: async (sel, fn) => (sel === CHAT_MARKERS.send ? true : 'v1'),
-    waitForSelector: async sel => { if (sel === CHAT_MARKERS.field || (shown && /data-(question|proof)/.test(sel))) return {}; await new Promise(() => {}); },
+    waitForSelector: async (sel, o) => { if (o?.hidden || sel === CHAT_MARKERS.field || (shown && /data-(question|proof)/.test(sel))) return {}; await new Promise(() => {}); },
     type: async () => {},
   };
   return { load: async () => ({ default: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } }) };
