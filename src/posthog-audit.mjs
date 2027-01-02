@@ -35,8 +35,10 @@ export async function fileAudits(ctx) {
   const head = into?.under && db.ticket(into.under), under = head && !ended(head) ? into.under : null;
   const day = new Date(db.now()).toISOString().slice(0, 10);
   for (const { key } of owed(db, repoInfo, db.now())) {
-    const title = titleOf(key), body = bodyOf(key), roles = [ENGINE_ROLE];
-    const { refused: _r, unmapped: _u, stage: _s, ...m } = await tracker.create({ title, body, parent: under, repo: key, job: 'audit', roles, key: `posthog-audit:${key}:${day}` });
+    // The tracker keeps one ticket for one key. An audit that closed the same day with no record left its key taken, so a second audit the
+    // same day got that closed ticket back and none ever ran: the count of earlier audits of this repository ends the key.
+    const title = titleOf(key), body = bodyOf(key), roles = [ENGINE_ROLE], round = db.tickets().filter(t => t.title === title).length;
+    const { refused: _r, unmapped: _u, stage: _s, ...m } = await tracker.create({ title, body, parent: under, repo: key, job: 'audit', roles, key: `posthog-audit:${key}:${day}${round ? `:${round}` : ''}` });
     if (!db.ticket(m.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: 'audit', ...m, roles, source: tracker.name ?? m.source }, { by: 'engine' });
     made.push(m.id);
   }
