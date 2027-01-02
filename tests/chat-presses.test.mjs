@@ -305,3 +305,37 @@ test('a browser or an app that failed once is no cause after a later planted pre
   assert.equal(r.why.some(l => /^missing: the (press browser|app did not answer)/.test(l)), false, r.why.join('\n'));
   assert.ok(r.why.some(l => l.startsWith('last reset: a press with no working field:') && l.includes('No element found')));
 });
+
+test('--why names the rule behind the newest press that did not count, whatever the cause', () => {
+  const cases3 = [['a working field slower than its limit', db => press(db, NOW - 5000, 3000, { ticket: PLANTED_OPEN })],
+    ['a press with no working field', db => press(db, NOW - 5000, 100, { ticket: PLANTED_OPEN }, 'failed')],
+    ['a start with no end record yet', db => press(db, NOW - 3000, null, { ticket: PLANTED_OPEN })]];
+  for (const [rule, f] of cases3) {
+    const db = board(); cases(db); f(db);
+    const r = chatOpens(db, NOW);
+    assert.equal(r.newest.rule, rule);
+    assert.ok(r.why[0].startsWith(`newest press that did not count: ${rule}: press ${readPresses(db).at(-1).id}`), r.why[0]);
+  }
+  const db = board(); cases(db);
+  assert.equal(chatOpens(db, NOW).newest, null);
+  assert.ok(!chatOpens(db, NOW).why.some(l => l.startsWith('newest press that did not count')));
+});
+
+// The press is timed to the field showing: typing the text and reading Send on a busy machine is no part of the field opening.
+test('a planted press on a pinned page whose field shows in 300 ms is counted though typing took 5 seconds', async () => {
+  const db = board(); let t = NOW - 30 * 900_000;
+  const pinned = async () => ({ page: { source: 'pinned', commit: 'abc', branch: 'main' }, dir: null, behind: false });
+  const asked = [];
+  const page = {
+    setRequestInterception() {}, on() {}, screenshot() {}, goto: async () => {}, evaluate: async () => {}, click: async () => {},
+    waitForSelector: async (sel, o) => { asked.push([sel, o?.visible]); if (sel === '[data-chat-closed]') await new Promise(() => {}); if (sel === '[data-chat-field]') t += 300; },
+    $eval: async () => 'v1', type: async () => { t += 5000; },
+  };
+  const load = async () => ({ default: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } });
+  const drive = browserDrive({ url: 'http://x:1', chrome: '/bin/chrome', load });
+  for (let i = 0; i < 24; i++) { await plantedPress(db, ctx => drive(ctx), () => t, pinned); t += 900_000; }
+  assert.ok(asked.filter(([sel]) => sel.startsWith('[data-chat-')).every(([, v]) => v === true), 'the field and the note are waited for until shown');
+  const r = chatOpens(db, t);
+  assert.ok(r.count > 0, r.why.join('\n'));
+  assert.equal(r.last, null); assert.equal(r.newest, null);
+});
