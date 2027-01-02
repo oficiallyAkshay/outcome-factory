@@ -87,7 +87,7 @@ test('memory reads the live tree through ps and launchctl, with no app when serv
 import { mkdtempSync, readFileSync as readF, writeFileSync as writeF } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reading, append, mark, readLog, windowMax, overheadMax, KEEP_MS } from '../src/memory-log.mjs';
+import { reading, append, mark, markOnce, readLog, windowMax, overheadMax, KEEP_MS } from '../src/memory-log.mjs';
 
 const H = 3600_000, NOW = 1_800_000_000_000;
 const rowsOf = (hours, jobs, web, rest = 100) => Array.from({ length: hours * 12 + 1 }, (_, i) => ({ t: NOW - (hours * H) + i * 300_000, jobs, agents: 5, parts: { 'app web view': web, serve: rest } }));
@@ -182,4 +182,12 @@ test('overhead counts a reading with many jobs as eight jobs: only the job parts
   const rows = rowsOf(22, 3, 500);
   rows[5].jobs = 24; rows[5].parts = { serve: 1000, wrapper: 2400, 'wrapper helpers': 1200 };
   assert.equal(overheadMax(rows, NOW), 1000 + 800 + 400);
+});
+
+test('markOnce marks a new label and skips a repeat of the last one', () => {
+  const f = join(mkdtempSync(join(tmpdir(), 'memlog-')), 'memory-log.jsonl');
+  assert.equal(markOnce(f, 'engine start 1.0.0', NOW), true);
+  assert.equal(markOnce(f, 'engine start 1.0.0', NOW + 1), false);
+  assert.equal(markOnce(f, 'engine start 1.0.1', NOW + 2), true);
+  assert.equal(readLog(f).length, 2);
 });
