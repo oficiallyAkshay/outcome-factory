@@ -6,10 +6,11 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { keepPosthog, reportsLines, reportsDetail, reportsNow, COUNTED_REPOS } from '../src/posthog-record.mjs';
 
-const OF = new URL('../bin/of.mjs', import.meta.url).pathname;
+const OF = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
 const T0 = Date.parse('2027-01-02T12:00:00Z');
 
 test('help lists faults --reports, so the proof reads the report check and never the row count of watch_findings', () => {
