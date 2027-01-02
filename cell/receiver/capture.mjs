@@ -366,6 +366,16 @@ function animations() {
 	});
 }
 
+// The box around every shown match of `selector`, with a margin, inside a page `width` wide: what a picture of a part is cut to.
+function partBox(selector, width, pad) {
+	scrollTo(0, 0);
+	const rects = [...document.querySelectorAll(selector)].map(e => e.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0);
+	if (!rects.length) return null;
+	const x = Math.max(0, Math.floor(Math.min(...rects.map(r => r.left)) - pad)), y = Math.max(0, Math.floor(Math.min(...rects.map(r => r.top)) - pad));
+	const right = Math.min(width, Math.ceil(Math.max(...rects.map(r => r.right)) + pad)), bottom = Math.ceil(Math.max(...rects.map(r => r.bottom)) + pad);
+	return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
+}
+
 // ---- One page.
 
 // Loads one screen in one state at one width, in a browser context of its own; `deep` adds focus, hover and motion.
@@ -380,7 +390,7 @@ function hiddenBelow(H) {
 }
 
 async function page(browser, origin, job, opened) {
-	const { id, state, width, deep } = job;
+	const { id, state, width, deep, part, before } = job;
 	const { send, sessions } = browser;
 	const phone = width === PHONE, height = phone ? PHONE_HEIGHT : HEIGHT;
 	const { browserContextId } = await send('Target.createBrowserContext', { disposeOnDetach: true });
@@ -425,7 +435,7 @@ async function page(browser, origin, job, opened) {
 		const motion = value => call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
 		const open = async () => {
 			const load = new Promise(r => { loaded = r; });
-			const got = await call('Page.navigate', { url: `${origin}/${id}/index.html?state=${encodeURIComponent(state)}` });
+			const got = await call('Page.navigate', { url: `${origin}/${before ? 'today/' : ''}${id}/index.html?state=${encodeURIComponent(state)}` });
 			if (got.errorText) throw new Error(`the page did not load: ${got.errorText}`);
 			await load;
 		};
@@ -448,7 +458,9 @@ async function page(browser, origin, job, opened) {
 		}
 		const { cssContentSize } = await call('Page.getLayoutMetrics');
 		const full = Math.max(tall, Math.ceil(cssContentSize.height));
-		const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height: Math.min(full, CUT_HEIGHT), scale: 1 } });
+		const box = part ? await run(partBox, part, width, 16) : { x: 0, y: 0, width, height: Math.min(full, CUT_HEIGHT) };
+		if (!box) throw new Error(`no shown element matches the part ${part}`);
+		const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { ...box, scale: 1 } });
 		if (tall !== height) { await size(height); await run(settle); }
 		for (const [url, directive] of await run(() => window.__blocked)) seen.externalRequests.push(`blocked ${url.slice(0, 200) || directive}`);
 		listening = false;
@@ -663,6 +675,7 @@ function specFault(spec) {
 	for (const s of screens) {
 		if (typeof s?.id !== 'string' || !ID_RE.test(s.id) || s.id === 'shots') return `a screen's id is not allowed: ${String(s?.id).slice(0, 80)}`;
 		if (!list(s.states, x => typeof x === 'string' && STATE_RE.test(x))) return `screen ${s.id}: states must be different short names`;
+		if (s.part !== undefined && !(typeof s.part === 'string' && s.part.trim() && s.part.length <= 160)) return `screen ${s.id}: part must be a short CSS selector`;
 		if (s.from !== undefined && !(Array.isArray(s.from) && s.from.every(x => typeof x === 'string' && ID_RE.test(x) && x !== 'shots'))) return `screen ${s.id}: from must list screen ids`;
 	}
 	if (new Set(screens.map(s => s.id)).size !== screens.length) return 'two screens have one id';
@@ -689,27 +702,31 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 		try { const real = fs.realpathSync(path.join(root, s.id, 'index.html')); there = inside(root, real) && fs.statSync(real).isFile(); } catch { /* no page */ }
 		// Read before the page loads: an edit while the pictures are taken makes them old.
 		if (there) sources.set(s.id, sourceOf(root, s));
+		// A part is pictured beside today's screen, from the page the brief saved.
+		const before = s.part !== undefined && fs.existsSync(path.join(root, 'today', s.id, 'index.html'));
 		// A screen whose source is unchanged keeps its pictures, when every asked one is there.
 		const old = there && shotsOf(root, s);
 		if (old?.current) {
 			try {
-				const names = s.states.flatMap(state => spec.widths.map(width => `${state}-${width}.png`));
+				const names = [...(before ? spec.widths.map(width => `today-${width}.png`) : []), ...s.states.flatMap(state => spec.widths.map(width => `${state}-${width}.png`))];
 				if (names.every(n => fs.statSync(path.join(old.dir, n)).isFile())) {
-					const faults = JSON.parse(fs.readFileSync(path.join(old.dir, 'facts.json'), 'utf8')).faults;
-					if (Array.isArray(faults)) { reuse.set(s.id, { dir: path.posix.join(spec.root, 'shots', old.name), names, faults }); continue; }
+					const facts = JSON.parse(fs.readFileSync(path.join(old.dir, 'facts.json'), 'utf8')), faults = facts.faults;
+					// A folder cut to another part, or to none, is taken again.
+					if (Array.isArray(faults) && facts.part === s.part) { reuse.set(s.id, { dir: path.posix.join(spec.root, 'shots', old.name), names, faults }); continue; }
 				}
 			} catch { /* a picture or the facts are gone: take it again */ }
 		}
 		for (const state of s.states) for (const width of spec.widths) {
-			if (there) jobs.push({ id: s.id, state, width, deep: width === spec.widths[0] });
+			if (there) jobs.push({ id: s.id, state, width, deep: width === spec.widths[0], part: s.part });
 			else failed.push({ id: s.id, state, width, why: `no page at ${spec.root}/${s.id}/index.html` });
 		}
+		if (before) for (const width of spec.widths) jobs.push({ id: s.id, state: s.states[0], width, deep: false, part: s.part, before: true });
 	}
 	const bin = jobs.length && (chrome || findChrome(env));
 	if (jobs.length && !bin) return none(spec.screens, 'no Chrome found: set CHROME, or install Chrome for Testing or Chromium');
 
 	const results = new Map();
-	const key = j => `${j.id} ${j.state} ${j.width}`;
+	const key = j => `${j.before ? 'today ' : ''}${j.id} ${j.state} ${j.width}`;
 	let origin = '';
 	if (jobs.length) {
 		let server, browser;
@@ -745,6 +762,10 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 			continue;
 		}
 		const files = [], states = {};
+		for (const width of spec.widths) {
+			const got = results.get(key({ before: true, id: s.id, state: s.states[0], width }));
+			if (got) files.push([`today-${width}.png`, got.picture]);
+		}
 		for (const state of s.states) {
 			const widths = {};
 			let interaction;
@@ -760,7 +781,7 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 		const measured = JSON.parse(JSON.stringify(states).replaceAll(origin, '').replaceAll(new URL(origin).host, 'local'));
 		// The faults are in the file too, so a reader of the folder alone has them.
 		const faults = faultsOf(measured);
-		const facts = JSON.stringify({ id: s.id, source: sources.get(s.id), faults, states: measured }, null, 1);
+		const facts = JSON.stringify({ id: s.id, source: sources.get(s.id), part: s.part, faults, states: measured }, null, 1);
 		fs.mkdirSync(shots, { recursive: true });
 		const dir = path.posix.join(spec.root, 'shots', save(shots, s.id, [...files, ['facts.json', `${facts}\n`]]));
 		screens.push({ id: s.id, dir, pictures: files.map(([name]) => `${dir}/${name}`), faults, reused: false });

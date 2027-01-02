@@ -10,7 +10,8 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { capture, findChrome, serve, shotsOf, sourceOf } from '../cell/receiver/capture.mjs';
-import { drawNote } from '../src/design-fan.mjs';
+import { drawNote, screensOf, partsLine } from '../src/design-fan.mjs';
+import { sourcesFor } from '../src/design-area.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../cell/receiver/capture.mjs', import.meta.url));
 const skip = findChrome() ? false : 'no Chrome on this machine';
@@ -288,4 +289,28 @@ test('a source holds what a link leads to inside the root, and ends at a loop', 
 	assert.notEqual(edited, linked);
 	fs.writeFileSync(path.join(root, 'kit', 'a.css'), '2');
 	assert.notEqual(at(), edited);
+});
+
+// A change that only removes or alters a part is shown as that part of the real screen, never as the whole page (AST-5070).
+const BAR = tabs => page(`<nav style="height:48px">${tabs}</nav><main><p>A broken page below, not part of the change.</p><div style="height:900px"></div></main>`);
+const size = file => { const png = fs.readFileSync(file); return [png.readUInt32BE(16), png.readUInt32BE(20)]; };
+
+test('a screen with a part is pictured cut to it, with today beside it', { skip }, async t => {
+	const cwd = tmp(t);
+	put(cwd, 'front', BAR('Network'));
+	put(cwd, 'today/front', BAR('Network Services'));
+	const screens = screensOf({ brief: { design: { screens: [{ id: 'front', name: 'Front', what: 'the top bar', states: ['full'], part: 'nav', unchanged: 'the page below the bar.' }] } } });
+	const ask = () => capture({ root: 'design', screens: sourcesFor(screens, {}), widths: [390, 1500] }, { cwd });
+	const got = await ask();
+	assert.deepEqual(got.failed, []);
+	const pictures = got.screens[0].pictures;
+	assert.deepEqual(pictures.map(p => path.basename(p)).sort(), ['full-1500.png', 'full-390.png', 'today-1500.png', 'today-390.png']);
+	for (const p of pictures) assert.ok(size(path.join(cwd, p))[1] < 120, `${p} shows more than the bar: ${size(path.join(cwd, p))}`);
+	assert.equal((await ask()).reused, 4);
+	assert.match(partsLine({ brief: { design: { screens } } }), /only the part that changes.*Not changed: the page below the bar\.$/);
+});
+
+test('the step instructions ask for the cut picture of a change to a part', () => {
+	const read = n => fs.readFileSync(new URL(`../template/index/design-${n}.md`, import.meta.url), 'utf8');
+	for (const n of ['brief', 'draw', 'ask', 'review', 'final']) assert.match(read(n), /`part`/, `design-${n}.md`);
 });

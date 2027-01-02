@@ -96,7 +96,7 @@ export function sourcesFor(screens, area) {
   const changed = list(area?.changes).map(c => c.screen);
   return drawn(screens).map(s => {
     const from = uniq(list(area?.affects).filter(a => a.screen === s.id).flatMap(a => (a.because == null ? changed.filter(c => c !== s.id) : [a.because])));
-    return from.length ? { id: s.id, states: s.states, from } : { id: s.id, states: s.states };
+    return { id: s.id, states: s.states, ...(from.length && { from }), ...(s.part && { part: s.part }) };
   });
 }
 

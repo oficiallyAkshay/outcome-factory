@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { methodOf, kindOf as workKind, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
 import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, currentDesign, designPath, lookOwed, designYes, isMatchBack, worksOn, judgesOn, workSession } from './design-gate.mjs';
+import { partsLine } from './design-fan.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
@@ -1215,7 +1216,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
       if (sent < 2 && refuse(`ask-design:${at}:${sent}`, step.id === 'ask' ? ASK_DESIGN(missing, q.text) : ASK_EARLY(q.text))) return AGAIN;
       return failStep(db, run, sid, Object.assign(new Error(`the design question was refused: ${missing.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
     }
-    q.body = [q.body, stepsLine(outputs, runbook)].filter(Boolean).join('\n');
+    q.body = [q.body, partsLine(outputs), stepsLine(outputs, runbook)].filter(Boolean).join('\n');
   }
   // A board that requires a design method (config designMethod) shows no look until each required step reports a file that exists and
   // is not empty (src/design-method.mjs). The refusal names the step and writes nothing; a look let through is recorded just before it.
