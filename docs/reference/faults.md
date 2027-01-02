@@ -88,3 +88,7 @@ The three counts each print one number and read the store only. They exit with a
 The engine files that audit itself: each pass, a listed repository with no record, or a newest record older than 6 days, and no open audit of it, gets one audit ticket (`src/posthog-audit.mjs`).
 
 An audit ticket held by a blocker that is not done reads nothing, so it does not keep a repository from a new audit: the engine files one that can run, and that one holds the next pass off.
+
+### A count held at 2
+
+The 2 that `faults --reports` kept reading were never bad reports: they were the `record:` lines for the engine repository and the Mac app's web repository, each counted as having no record yet. `bad`, `mixed` and `silent` were all 0. No audit of either had left a record, because the audit step ended done with no "posthog" object and the end check looked the repository up in the wrong place. Once a done audit keeps a record (even an incomplete one, with the gap named), both lines go and the count reads 0. `faults --reports --list` names each `record:` line, the open audit behind it and what holds it, so a count that stays above 0 shows its part. Tests: `tests/faults-reports-source.test.mjs`.
