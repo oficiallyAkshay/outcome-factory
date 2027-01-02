@@ -168,6 +168,8 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       try { r = await quick(); } catch (err) {
         // A lock is a held write, gone in moments: the trial is tried again within LOCK_REST_MS, never a day later.
         if (isLock(err)) guard.record(c, { checks: 0, mismatches: 0, lock: true, error: String(err?.message ?? err).slice(0, 200) });
+        // A trial that ended with no verdict (its process killed or gone, no answer) is no verdict on the change: it rests the short stopped rest and is tried again, never a day.
+        else if (!err?.record) guard.record(c, { checks: 0, mismatches: 0, stopped: String(err?.message ?? err).slice(0, 200) });
         return 'old';
       }
       guard.record(c, r);

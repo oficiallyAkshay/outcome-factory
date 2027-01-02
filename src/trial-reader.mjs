@@ -266,7 +266,7 @@ export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Da
     if (!guard.valid('reader') && e.record && guard.rests('reader')) return 'old';
     try { await run({ guard, now, ...o }); }
     catch (err) {
-      if (!err.record) guard.record('reader', { checks: 0, mismatches: 0, error: String(err?.message ?? err).slice(0, 200), ...(isLock(err) && { lock: true }) });
+      if (!err.record) guard.record('reader', { checks: 0, mismatches: 0, ...(isLock(err) ? { error: String(err?.message ?? err).slice(0, 200), lock: true } : { stopped: String(err?.message ?? err).slice(0, 200) }) });
       if (!isLock(err)) guard.reading('reader', { ok: false, detail: `the trial did not run: ${String(err?.message ?? err).slice(0, 120)}`, each: true });
     }
   } catch { /* the file cannot be written; the next start tries again */ }
