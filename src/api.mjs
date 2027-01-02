@@ -427,7 +427,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const out = { pr: n, url: p?.url ?? null, state: p?.state ? String(p.state).toLowerCase() : null, merge: p?.mergeStateStatus ?? null, checks, ci: !checks.length ? 'none' : failed ? 'fail' : running ? 'pending' : 'pass', at: Date.now() };
     if (ciKept.size >= 200 && !ciKept.has(t.id)) ciKept.delete(ciKept.keys().next().value);
     ciKept.set(t.id, out);
+    // The copy is kept in the database too, so a process that has only the database (the front's reader) answers the read from it.
+    try { db.busyFor(SAVE_TRY_MS, () => db.meta(`ci:${t.id}`, JSON.stringify(out))); } catch (e) { if (!/locked|busy/i.test(e?.message ?? '')) throw e; }
   };
+  const ciStored = id => { try { const v = JSON.parse(db.meta(`ci:${id}`) ?? 'null'); return v && typeof v === 'object' ? v : null; } catch { return null; } };
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
   const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, headers);
@@ -464,7 +467,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (wrote && facts().paused !== was) watcher.config();
   };
   // The facts that change with no request: written at each request of an engine, after each of its ticks, and when the pause moves.
-  const syncEngine = () => { if (live) publish({ ...(configFile && settingsKept() && { settings: settingsKept() }), paused: paused() || false, layout: L, order, remote: agent?.remoteSlots ?? null, burst: agent?.burst ?? null, previews: previews.views() }); };
+  const syncEngine = () => { if (live) publish({ ...(configFile && settingsKept() && { settings: settingsKept() }), paused: paused() || false, layout: L, order, github: !!githubFor, remote: agent?.remoteSlots ?? null, burst: agent?.burst ?? null, previews: previews.views() }); };
   // The layout stays the same object while its record is: what a reader keeps (the list, the plan) is kept for one layout object, so a new one
   // for each read had a process with only the database work the whole board out each time.
   let layoutText = null;
@@ -1169,6 +1172,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (r.repos) r.repos = await markPrivate(r.repos, { repos, githubFor, seen: visibilities });
       json(res, 200, await readImpact(t ? { ...r, ...boardFacts(db, t, r) } : r, { readers: impactReaders ?? liveReaders({ db, commands: reportCommands }) }));
     } },
+    // The typed proof of each Done-when line of a ticket, in line order, each as GET /api/tickets/:id/lines/:line/proof gives it.
+    { method: 'GET', path: '/api/tickets/:id/proofs', handler: ({ params, res }) => {
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      json(res, 200, { ticket: params.id, lines: lineViews(params.id).map(v => ({ line: v.line, key: v.key ?? null, ...(v.typedProof ?? { proof: null }) })) });
+    } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const why = explainer(db, L, { paused: isPaused(), seat, remote: facts().remote ?? null })(db.ticket(params.id));
@@ -1394,7 +1402,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets/:id/ci', handler: async ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      if (!githubFor) throw httpError(501, 'this engine has no GitHub access');
+      if (!githubFor && !facts().github) throw httpError(501, 'this engine has no GitHub access');
       let n = null, from = null;
       for (const row of db.runsOf(t.id).slice(-5).reverse()) {
         n = db.pr(row.id);
@@ -1402,8 +1410,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
       if (!n) return json(res, 200, { pr: null });
       // Answer from the held copy at once; GitHub is asked in the background, never inside this read.
-      const had = ciKept.get(t.id), age = had && had.pr === n ? Date.now() - had.at : Infinity;
-      if (age >= CI_FRESH_MS && !ciAsking.has(t.id)) {
+      const had = ciKept.get(t.id)?.pr === n ? ciKept.get(t.id) : ciStored(t.id), age = had && had.pr === n ? Date.now() - had.at : Infinity;
+      if (githubFor && age >= CI_FRESH_MS && !ciAsking.has(t.id)) {
         ciAsking.add(t.id);
         askCi(t, from, n).catch(() => {}).finally(() => ciAsking.delete(t.id));
       }

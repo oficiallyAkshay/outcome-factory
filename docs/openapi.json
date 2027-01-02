@@ -1803,6 +1803,15 @@
       "parameters": [
         { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." }
       ],
+      "get": {
+        "summary": "The typed proof of each Done-when line of the ticket, in line order, each as the line's proof read gives it. Answered by the reader from the database.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "The ticket and its lines: { ticket, lines: [{ line, key, proof, ... }] }.", "content": { "application/json": { "schema": { "type": "object", "required": ["ticket", "lines"], "properties": { "ticket": { "type": "string" }, "lines": { "type": "array", "items": { "type": "object" } } } } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
       "delete": {
         "summary": "The owner takes the proof off many lines in one call. Each line is taken or refused on its own, with why.",
         "security": [{ "bearer": [] }],
