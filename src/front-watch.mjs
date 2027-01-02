@@ -105,3 +105,17 @@ export async function retryLocked({ guard, trials, clear = () => {} }) {
   }
   return null;
 }
+
+// A reader a live difference switched off stays off until a newer trial passes, and a trial ran only at a start: one difference left every window read with the engine for
+// hours (the window's slow reads at 4 or more jobs all said `reader-off`). The trial now runs again once the difference is DIFFER_REST_MS old and the last record is
+// at least TRIAL_GAP_MS old, so a difference that repeats never starts a trial in a loop. A pass is newer than the difference and switches the change on; a failure rests a day.
+export const DIFFER_REST_MS = 10 * 60_000, TRIAL_GAP_MS = 30 * 60_000;
+export async function retryDiffered({ guard, trials, clear = () => {}, now = Date.now }) {
+  for (const [c, quick] of Object.entries(trials)) {
+    const e = guard.entry(c);
+    if (!(e.differedAt > (e.record?.at ?? 0)) || e.override === 'off' || guard.active(c) || guard.rests(c)) continue;
+    if (now() - e.differedAt < DIFFER_REST_MS || now() - (e.record?.at ?? 0) < TRIAL_GAP_MS) continue;
+    try { if (await guard.revive(c, quick) === 'new') { clear(`trial:${c}`); return c; } } catch { /* the next look tries again */ }
+  }
+  return null;
+}

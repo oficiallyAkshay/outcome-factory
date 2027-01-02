@@ -24,7 +24,7 @@ import { alive } from './proc-start.mjs';
 
 export const REPLAY = 5000;
 export const MAX_RSS = 1024 ** 3; // 1 GB
-export const ROUTES = ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats', '/api/throughput', '/api/cells', '/api/meters', '/api/next'];
+export const ROUTES = ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats', '/api/throughput', '/api/cells', '/api/meters', '/api/next', '/api/config', '/api/tickets/TRIAL-A1'];
 const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });
 
 // The one trial at a time: a lock file beside the database holds the process of the trial that runs. A lock of a dead process is taken over.
