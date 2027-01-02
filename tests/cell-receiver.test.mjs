@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createService, jobKeys, redact, bodyError, validBranch } from '../cell/receiver/index.mjs';
+import { creditSettings, poolTokenEnv } from '../cell/receiver/pool-credit.mjs';
 import { poolConfig, slotLimits, handleStops, watchParent } from '../cell/receiver/main.mjs';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
@@ -59,7 +60,7 @@ async function start(t, over = {}) {
 	let loads = 0;
 	// Every key of the vault, as ./keys.mjs all() gives it; CELL_TOKEN stands for a name that is never a key.
 	const keys = { all: async () => { loads++; return Object.fromEntries(['BUILD_KEY', 'APP_KEY', 'CELL_TOKEN'].map(n => [n, `value-of-${n}`])); } };
-	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS };
+	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS, ...over.env };
 	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, service: { repos: over.repos ?? { app: 'acme/app' } } };
 	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', platform: over.platform ?? 'linux', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.sendRecords && { sendRecords: over.sendRecords }), ...(over.browserJob && { browserJob: over.browserJob }) });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
@@ -855,4 +856,34 @@ test('a Mac receiver takes a job over 120 minutes, any other receiver refuses it
 	const job = { kind: 'judgment', prompt: 'x', timeoutMin: 180 };
 	assert.match(bodyError(job, {}).body.error, /from 1 to 120/);
 	assert.equal(bodyError(job, {}, 24 * 60), null);
+});
+
+const CREDIT = { adapter: '1password', onePassword: { connectUrl: 'http://keys.example.invalid:8080', refs: { ANTHROPIC_API_KEY_MAIN: { vault: 'Keys', item: 'Credit', field: 'credential' }, OTHER_KEY: { vault: 'Keys', item: 'Other', field: 'credential' } } } };
+
+test('the credit key source of the settings reaches the Pool Shark file, and with none set the file is as before', () => {
+	const before = poolConfig('/bin/cswap');
+	assert.deepEqual(poolConfig('/bin/cswap', creditSettings(undefined)), before);
+	assert.deepEqual(before.secrets, { adapter: 'env' });
+	const file = JSON.parse(JSON.stringify(poolConfig('/bin/cswap', creditSettings(CREDIT))));
+	assert.equal(file.secrets.adapter, '1password');
+	assert.equal(file.secrets.onePassword.mode, 'connect');
+	assert.equal(file.secrets.onePassword.connectUrl, 'http://keys.example.invalid:8080');
+	assert.deepEqual(Object.keys(file.secrets.onePassword.refs), ['ANTHROPIC_API_KEY_MAIN'], 'the key name pattern drops the other name');
+	assert.equal(file.cswapPath, '/bin/cswap');
+	assert.equal(file.settingsChannelEnv, 'CELL_JOB_SETTINGS');
+	assert.equal(JSON.stringify(file).includes('op-connect-value'), false, 'no token in the file');
+	assert.equal(creditSettings(JSON.stringify({ ...CREDIT, onePassword: { ...CREDIT.onePassword, connectUrl: undefined } }), { OP_CONNECT_HOST: 'http://host.example.invalid' }).secrets.onePassword.connectUrl, 'http://host.example.invalid');
+	for (const bad of [{ ...CREDIT, adapter: 'env' }, { ...CREDIT, adapter: 'keychain' }, { ...CREDIT, keyPattern: '^NOPE' }, { ...CREDIT, keyPattern: '(' }, { adapter: '1password' }, 'x']) assert.throws(() => creditSettings(bad), undefined, JSON.stringify(bad));
+});
+
+test('the Connect token reaches only the Pool Shark process, and only when credit keys are set; a job gets none', async t => {
+	assert.deepEqual(poolTokenEnv({ OP_CONNECT_TOKEN: 'x' }), {});
+	assert.deepEqual(poolTokenEnv({ CELL_POOL_CREDIT: '{}' }), {});
+	const s = await start(t, { env: { CELL_POOL_CREDIT: JSON.stringify(CREDIT) } });
+	const seen = JSON.parse((await s.end((await s.run('env')).json.jobId)).json.result);
+	assert.equal(seen.OP_CONNECT_TOKEN, undefined);
+	assert.equal(seen.CELL_POOL_CREDIT, undefined);
+	assert.equal(seen.POOLSHARK_CONNECT_TOKEN, 'op-connect-value', 'the Pool Shark process holds it under its own name, which it takes out for the agent');
+	const plain = await start(t);
+	assert.equal(JSON.parse((await plain.end((await plain.run('env')).json.jobId)).json.result).POOLSHARK_CONNECT_TOKEN, undefined);
 });
