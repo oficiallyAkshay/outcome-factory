@@ -129,3 +129,17 @@ test('a first audit of a listed repository that gives no posthog object still le
   }
   assert.equal(reportsNow(db, Date.parse(day(5))), 0);
 });
+
+test('a done audit of each counted repository that gives no posthog object still keeps a record, found by the board key in the rules', async () => {
+  const db = open(':memory:');
+  const repoInfo = { engine: { github: ENGINE }, mac: { github: MAC } };
+  assert.equal(reportsNow(db), 2, 'both counted repositories read as no record');
+  for (const [key, github] of [['engine', ENGINE], ['mac', MAC]]) {
+    db.upsertTicket({ id: `AUD-${key}`, source: 's', job: 'audit', intent: 'open', title: 'Audit', repo: key });
+    const c = { step: { kind: 'agent' }, out: { status: 'done' }, runbook: { id: 'audit' }, db, ticket: { id: `AUD-${key}` }, adapters: {}, rules: { repoInfo }, outputs: {}, run: `AUD-${key}#1`, at: 1, refuse: () => false };
+    assert.deepEqual(await auditPosthog(c), { go: true });
+    const [kept] = recordsAll(db).filter(r => r.body.repo === github);
+    assert.equal(kept.body.gap, NO_READ, `${github} keeps a record that says the audit gave no read`);
+  }
+  assert.equal(reportsNow(db), 0, 'faults --reports no longer reads no record yet');
+});

@@ -598,7 +598,8 @@ export async function auditPosthog(c) {
   if (!doneAgent(c) || c.runbook.id === 'review' || onlyLands(c.step, c.outputs) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id, c.step.id)) return GO;
   const given = c.out.posthog, faults = given === undefined ? [] : posthogFaults(given);
   if (faults.length) return back(`audit-posthog:${c.at}`, POSTHOG_BACK(faults), { otherwise: fatal(`the audit posthog object lacks: ${faults.join('; ')}`, { shape: true }) });
-  const repo = given?.repo ?? repoOfTicket(nowTicket(c), c.adapters?.repoInfo);
+  // The board's repositories live in the rules, not the adapters: read from the adapters, the key of the ticket never matched a counted repository and no record was kept.
+  const repo = given?.repo ?? repoOfTicket(nowTicket(c), c.rules?.repoInfo ?? c.adapters?.repoInfo);
   keepPosthog(c.db, { ticket: c.ticket.id, run: c.run, repo, posthog: given, now: new Date().toISOString() });
   return GO;
 }
