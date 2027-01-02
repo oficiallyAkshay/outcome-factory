@@ -401,11 +401,13 @@ export async function landSave(fn, { landMs = SAVE_LAND_MS, pauseMs = SAVE_PAUSE
 export const SAVE_TRY_MS = 0;
 const CI_FRESH_MS = 5000; // a held checks answer no older than this is sent as it is; an older one is sent marked ci_stale while GitHub is asked again
 const CI_ASK_MS = 4000; // the longest the checks read waits for GitHub before it sends the last answer it has
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], designApps = () => null, meters = {}, guard = {}, impactReaders = null, windowTimes = null, readerState = () => null, reportCommands = {}, caller: callerRaw = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, settingsFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], designApps = () => null, meters = {}, guard = {}, impactReaders = null, windowTimes = null, readerState = () => null, reportCommands = {}, caller: callerRaw = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   const fellBack = new Map(); // route -> reads of it the engine answered at 4 or more jobs
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
+  // A reader thread of the front process has no engine memory and so no `configFile` (it would count as an engine); `settingsFile` names the settings file it writes a lane or settings save to.
+  const saveFile = configFile ?? settingsFile;
   const live = ['lanes', 'slots', 'pools', 'laneOrder', 'paused', 'agent', 'updates', 'machine', 'meters', 'configFile'].some(k => Object.hasOwn(given, k));
   const facts = () => readFacts(db);
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
@@ -1805,12 +1807,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (slots !== undefined) await fromApp(req, `lane slots of ${params.id}`, slots);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
-      if (!configFile) throw httpError(409, 'no config file');
+      if (!saveFile) throw httpError(409, 'no config file');
       // The config reload brings the same to the scheduler; the answer shows it now.
       if (name !== undefined && !L.lanes.some(l => l.id === params.id)) throw httpError(400, 'only a work stream has a name, not a pool');
-      if (name !== undefined) { const set = setLaneName(configFile, params.id, name); L.lanes.find(l => l.id === params.id).name = set ?? undefined; }
-      if (slots !== undefined) L = setLaneSlots(configFile, params.id, slots);
-      if (mode !== undefined) [...L.lanes, ...L.pools].find(l => l.id === params.id).mode = setLaneMode(configFile, params.id, mode).mode;
+      if (name !== undefined) { const set = setLaneName(saveFile, params.id, name); L.lanes.find(l => l.id === params.id).name = set ?? undefined; }
+      if (slots !== undefined) L = setLaneSlots(saveFile, params.id, slots);
+      if (mode !== undefined) [...L.lanes, ...L.pools].find(l => l.id === params.id).mode = setLaneMode(saveFile, params.id, mode).mode;
       // The answer reads the counts of the board as the memo holds them (a save changes no run), before the memo is dropped: a board built for the
       // answer held the save behind 150 to 330 ms of work on 6,400 tickets, and longer behind a pass.
       const view = laneView();
@@ -1996,9 +1998,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, { ...facts().settings, pauses: pauses(db), runnerChanges: runnerChanges(db) });
     } },
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
-      if (!configFile) throw httpError(409, 'no config file');
+      if (!saveFile) throw httpError(409, 'no config file');
       const { by, why, ...change } = await body(req);
-      const was = settings(configFile).paused, saved = saveSettings(configFile, change);
+      const was = settings(saveFile).paused, saved = saveSettings(saveFile, change);
       if (saved.paused && !was) beginPause(db, 'owner', { who: by, why });
       else if (!saved.paused) endPause(db, 'owner');
       onSettings(saved); // the controller takes the pause at once: a reload that fails on an unrelated file must not drop it

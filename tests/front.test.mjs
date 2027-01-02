@@ -22,14 +22,14 @@ const call = (port, path, { method = 'GET', headers = {}, body } = {}) => new Pr
 });
 const auth = { authorization: `Bearer ${TOKEN}` };
 
-async function rig({ stall = false, silentMs, probeMs, api: apiOpts = {} } = {}) {
+async function rig({ stall = false, silentMs, probeMs, api: apiOpts = {}, ticketReader = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'of-front-')), socket = join(dir, 'engine.sock'), file = join(dir, 'board.db');
   const db = open(file);
   const api = createApi(db, { token: TOKEN, ...apiOpts });
   let hold = null; // the engine's thread held: a request waits until it is let go
   const wrapped = createServer((req, res) => { if (hold) hold.then(() => api.emit('request', req, res)); else api.emit('request', req, res); });
   await listen(wrapped, [socket]);
-  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, silentMs, probeMs, log: () => {} });
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, silentMs, probeMs, ticketReader, log: () => {} });
   await listen(front, [0, '127.0.0.1']);
   front.start();
   const port = front.address().port;
@@ -312,7 +312,8 @@ test('a save sent to an engine that says nothing is refused within 1 s with a re
 });
 
 test('a save sent by POST (an answer, a note, a stream setting) to an engine that says nothing is refused within 1 s, with its reason', async () => {
-  const r = await rig({ silentMs: 20_000, probeMs: 60_000 });
+  // No reader thread: a reader confirms an answer, lane or settings save itself (tests/front-lane-save-in-pass.test.mjs), so this is the engine's own path.
+  const r = await rig({ silentMs: 20_000, probeMs: 60_000, ticketReader: false });
   const release = r.hold();
   try {
     for (const path of ['/api/tickets/A-1/answer', '/api/tickets/A-1/notes', '/api/lanes/m', '/api/tickets/A-1/picks', '/api/config', '/api/roles/build']) {

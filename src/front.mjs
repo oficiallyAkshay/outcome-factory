@@ -485,7 +485,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
             res.writeHead(a.statusCode, { ...clean(a.headers), 'content-length': body.length, 'x-answered-by': 'front', 'x-saved-by': 'reader', ...awayHeaders() });
             res.end(body);
             if (a.statusCode === 200 && layout && !down()) sendToEngine('POST', `/api/streams/${layout[1]}/layout-saved`, {});
-            if (a.statusCode === 200 && CONFIG_SAVE.test(new URL(req.url, 'http://x').pathname)) { configSavedAt = Date.now(); savedConfig = null; for (const k of [...sumKept.keys()]) if (CONFIG_READ.test(k)) sumKept.delete(k); if (!down()) sendToEngine('POST', '/api/config-saved', {}); }
+            if (a.statusCode === 200 && CONFIG_SAVE.test(new URL(req.url, 'http://x').pathname)) { configSavedAt = Date.now(); const before = sumKept.get('/api/config'); for (const k of [...sumKept.keys()]) if (CONFIG_READ.test(k)) sumKept.delete(k); savedConfig = null; if (before) keepSavedConfig(body.toString(), before, configSavedAt); if (!down()) sendToEngine('POST', '/api/config-saved', {}); }
           });
         });
         call.on('error', lose);
@@ -507,18 +507,19 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // A save of the settings drops the copy of the settings read, so the next read waited for a reader thread, behind a board pass (1.5 s here). The save's own answer holds
   // the new settings: laid over the copy before it, it is sent while a reader is held (the pauses and runner changes in it are the reader's, and come with its next answer).
   let savedConfig = null; // the copy made from the save's answer: sent only while every reader is held, else the reader answers (its pauses are the newest)
+  const keepSavedConfig = (text, before, at) => {
+    if (sumKept.has('/api/config')) return;
+    try {
+      const saved = JSON.parse(text), old = JSON.parse(before.body.toString());
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved) || !old || typeof old !== 'object') return;
+      const body = Buffer.from(JSON.stringify({ ...old, ...saved, pauses: old.pauses, runnerChanges: old.runnerChanges }));
+      savedConfig = { at, headers: { ...before.headers, 'content-length': String(body.length) }, body };
+    } catch { /* the reader's answer is the copy */ }
+  };
   const settingsAfterSave = (a, before) => {
     const parts = [], at = Date.now();
     a.on('data', c => parts.push(c));
-    a.on('end', () => {
-      if (sumKept.has('/api/config')) return;
-      try {
-        const saved = JSON.parse(Buffer.concat(parts).toString()), old = JSON.parse(before.body.toString());
-        if (!saved || typeof saved !== 'object' || Array.isArray(saved) || !old || typeof old !== 'object') return;
-        const body = Buffer.from(JSON.stringify({ ...old, ...saved, pauses: old.pauses, runnerChanges: old.runnerChanges }));
-        savedConfig = { at, headers: { ...before.headers, 'content-length': String(body.length) }, body };
-      } catch { /* the reader's answer is the copy */ }
-    });
+    a.on('end', () => keepSavedConfig(Buffer.concat(parts).toString(), before, at));
   };
 
   const pass = (req, res, { onAnswer } = {}) => {

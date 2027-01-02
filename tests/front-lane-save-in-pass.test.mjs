@@ -26,7 +26,7 @@ test('a lane or settings save in the middle of a pass is confirmed within 1 s, l
   let held = false; const timers = []; // a pass holds the engine's thread: it answers nothing for 3 s
   const engine = createServer((req, res) => { if (held) timers.push(setTimeout(() => api.emit('request', req, res), 3000)); else api.emit('request', req, res); });
   await new Promise(ok => engine.listen(socket, ok));
-  const front = createFront({ socket, token: TOKEN, db: file, api: { lanes, slots: 8, configFile: config }, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, log: () => {} });
+  const front = createFront({ socket, token: TOKEN, db: file, api: { lanes, slots: 8, settingsFile: config }, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
   for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
