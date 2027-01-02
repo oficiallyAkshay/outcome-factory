@@ -140,20 +140,32 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
   }
   const tip = (await api(`repos/${slug}/git/ref/heads/${encodeURIComponent(base)}`)).object.sha;
   await send(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`], 'ref').catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
-  for (const e of edits) await send(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`], `put:${e.path}`);
+  const put = (e, sha, key) => send(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${sha}`, '-f', `branch=${branch}`], key);
+  for (const e of edits) {
+    try { await put(e, e.sha, `put:${e.path}`); }
+    catch (err) {
+      // A file that changed between the read and the write is refused as a stale sha: its sha on the pin branch is read again and the write is sent once more.
+      if (!/does not match|\b409\b/i.test(String(err?.message ?? err))) throw err;
+      const fresh = await api(`repos/${slug}/contents/${e.path}?ref=${encodeURIComponent(branch)}`);
+      const now = Buffer.from(fresh.content ?? '', 'base64').toString('utf8');
+      const next = repin(now, rel);
+      if (next === null) continue; // the branch already holds the pin
+      await put({ ...e, next }, fresh.sha, `put:${e.path}:retry`);
+    }
+  }
   const pr = await send(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`], 'pull');
   await arm(Number(JSON.parse(pr || '{}').number), true).catch(e => failed(why(e)));
   return 'opened';
 }
 
 // The hourly step: reads the latest release once, then each public repository, opening pin pull requests for those behind and
-// raising or clearing one alarm line each. A repository that fails raises an alarm with its reason (an alarm it has stays); the next good pass clears it. Returns { opened, behind }.
+// raising or clearing one alarm line each. A repository that fails raises an alarm with its reason (an alarm it has stays); the next good pass clears it. Returns { opened, behind, failed }, failed naming each repository that could not be moved.
 function clearLimitAlarms(db) {
   for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && /could not be moved: .*rate limit/i.test(a.text ?? '')) db.clearAlarm(a.key);
 }
 
 export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => console.error(m) } = {}) {
-  const out = { opened: [], behind: [] };
+  const out = { opened: [], behind: [], failed: [] };
   let rel, slugs, whole;
   try {
     rel = await latestRelease(kernel);
@@ -172,6 +184,7 @@ export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => 
       // A repository that fails keeps the alarm it has (it may be behind); with none, it gets one that names the reason.
       const reason = why(e);
       log(`spillproof pins: ${slug} could not be moved: ${reason}`);
+      out.failed.push(slug);
       // A spent GitHub limit passes by itself and hits every repository alike: it raises no alarm (it raised one per repository each hour) and ends the pass, which runs again next hour.
       if (isRateFault(e)) { whole = false; break; }
       if (!db.alarms().some(a => a.key === pinAlarmKey(slug))) db.alarm({ key: pinAlarmKey(slug), text: `${slug}: its Spillproof step could not be moved: ${reason}` });
