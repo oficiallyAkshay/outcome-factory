@@ -3,7 +3,7 @@
 // stays with the engine, with the reason it cannot move. tests/read-routes.test.mjs fails when a read route is in neither group.
 export const FROM_DATABASE = [
   '/api/version', '/api/update', '/api/tickets', '/api/tickets/:id', '/api/tickets/:id/lines/:line/proof',
-  '/api/tickets/:id/why', '/api/questions', '/api/not-now', '/api/blobs/:hash', '/api/questions/:ticket/chat', '/api/chats/contracts', '/api/chats/:kind/:id', '/api/questions/:ticket/:round/page', '/api/questions/:ticket/:round/preview',
+  '/api/tickets/:id/why', '/api/tickets/:id/proofs', '/api/tickets/:id/ci', '/api/questions', '/api/not-now', '/api/blobs/:hash', '/api/questions/:ticket/chat', '/api/chats/contracts', '/api/chats/:kind/:id', '/api/questions/:ticket/:round/page', '/api/questions/:ticket/:round/preview',
   '/api/runs', '/api/runs/:id', '/api/lanes', '/api/push', '/api/streams/:id/layout', '/api/next', '/api/stats', '/api/throughput',
   '/api/meters', '/api/cells', '/api/stream', '/api/lessons', '/api/config', '/api/config/slots', '/api/config/models', '/api/outcomes/:id/lines', '/api/metrics', '/api/waiting',
 ];
@@ -16,7 +16,6 @@ export const WITH_ENGINE = {
   '/api/window-times': 'it reads a file beside the work database that only the engine writes',
   '/api/notes/pictures/:tag/:name': 'it reads a release picture from the release feed over the network',
   '/api/reports/:outcome': 'it asks GitHub whether each repository is private and runs the report readers',
-  '/api/tickets/:id/ci': 'it asks GitHub for the checks of the pull request',
   '/api/statuses': 'it asks the tracker for its statuses',
   '/api/cells/unexplained': 'it reads the other machine (its guard) before it answers',
   '/api/phone': 'it asks the tailscale tool',
