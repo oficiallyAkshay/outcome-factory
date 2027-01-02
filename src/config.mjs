@@ -12,7 +12,6 @@ import { knownNeed } from './needs.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
 import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
 import { PROOF_RUNBOOK } from './proof-read.mjs';
-import { WAITING_RUNBOOK, indexFile as waitingIndex } from './waiting.mjs';
 
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
@@ -101,12 +100,6 @@ export function loadConfig(file, { job = false } = {}) {
   if (!runbooks[PROOF_RUNBOOK.id]) {
     const rb = runbooks[PROOF_RUNBOOK.id] = structuredClone(PROOF_RUNBOOK);
     for (const s of rb.steps.filter(x => x.kind === 'agent')) s.index = join(base, s.index);
-  }
-  // What each proof line that is not met waits on (src/waiting.mjs): the board's own index/waiting.md, else the engine's copy, so a board
-  // installed before the job runs it too.
-  if (!runbooks[WAITING_RUNBOOK.id]) {
-    const rb = runbooks[WAITING_RUNBOOK.id] = structuredClone(WAITING_RUNBOOK);
-    rb.steps.find(s => s.kind === 'agent').index = waitingIndex(base, TEMPLATE_DIR);
   }
   // The design method (template/runbooks/design.json): a board whose runbooks folder never got the file (an install older than the
   // method) still runs it, from the engine's own copy; its agent steps read the shipped index files the same way. So does a board whose

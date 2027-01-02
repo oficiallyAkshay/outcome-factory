@@ -375,7 +375,7 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       if ((!lock.open && recheckDue(db, outcome, l)) || wakeDue(db, outcome, l, last) || namedDue(db, outcome, l, now)?.due || (t.clock ? clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
         : heard(db, outcome, ids, t, last ?? -Infinity, l) || firstDue(t, unlock, last, now) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
     }
-    if (!due.length || db.kv(PENDING + outcome) !== null) continue;
+    if (!due.length || !(db.kv(PENDING + outcome) === null || waitsOnly(db.kvJson(PENDING + outcome)))) continue;
     db.tx(() => {
       // The lines this check reads first after a merge under them (wakeDue), read before LAST moves: each keeps the merge it answers.
       const wake = due.filter(l => wakeDue(db, outcome, l, num(db.kv(LAST + lid(outcome, l))))).map(l => { db.kv(WOKE + lid(outcome, l), String(l.mark.merged)); return l.line; });
@@ -465,6 +465,10 @@ export function tellStuckProofs(db, now = db.now(), { paused = () => false } = {
 export function dueProofs(db) {
   return db.kvKeys(PENDING).map(k => ({ outcome: k.slice(PENDING.length), ...db.kvJson(k) })).sort((a, b) => a.at - b.at);
 }
+
+// A check left pending only so that an agent names what the lines wait on (src/proof-read.mjs readCoded) holds no line and no run: lines that
+// fall due replace it, so a live limit read by code is never held back by a full machine.
+const waitsOnly = p => !!p && !p.lines?.length && !p.carry && !p.run && !p.manual && !p.asked && !p.live;
 
 // The pending check of an outcome keeps only `lines` (what code read at once is taken out of it), with `more` set on it; no run holds it.
 // `carry`: the red proofs code read already, for the run that reads the rest (src/proof-read.mjs readCodeNow).

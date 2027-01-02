@@ -82,9 +82,10 @@ test('a failed read waits as the back-off says, then reads again', async () => {
   const w = world(judged([{ ...EVIDENCE[0], command: 'printf {}' }]));
   w.db.kv('proofprint:G:pages', JSON.stringify({ print: null, at: T0 + HOUR - MIN, failed: 1 }));
   await w.pass(T0 + HOUR);
-  assert.equal(w.calls.length, 0, 'the failure is 1 minute old and the back-off is 5: no read');
+  const proofReads = () => w.calls.filter(a => a.outputs.due.proofs.length).length; // not the ask for what the line waits on
+  assert.equal(proofReads(), 0, 'the failure is 1 minute old and the back-off is 5: no read');
   await w.pass(T0 + 2 * HOUR);
-  assert.equal(w.calls.length, 1, 'the back-off has passed: a read follows');
+  assert.equal(proofReads(), 1, 'the back-off has passed: a read follows');
 });
 
 test('an old judged proof with no named evidence is read at most once a day', async () => {

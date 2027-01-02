@@ -1856,8 +1856,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
-    // What each proof line that is not met waits on (src/waiting.mjs): the kept answers alone, never the ticket list.
-    { method: 'GET', path: '/api/waiting', handler: ({ res }) => json(res, 200, waitingView(db)) },
+    // What each proof line that is not met waits on (src/waiting.mjs): the rows the proof check kept, and a row for a work stream that is
+    // off, worked out here. The board is read only when a work stream is off.
+    { method: 'GET', path: '/api/waiting', handler: ({ res }) => {
+      const off = [...L.lanes, ...L.pools].filter(l => modeOf(l) !== 'live' || l.slots === 0);
+      let B;
+      json(res, 200, waitingView(db, off.length ? { off: t => { B ??= placeCtx().B; const at = B.route(t) ?? t.lane ?? null, l = off.find(x => x.id === at); return l ? nameOf(l).replace(/^\d+\.\s*/, '') : null; } } : {}));
+    } },
     // Try again on a refused call (src/refused-call.mjs guarded): the refusal is forgotten, so the next pass calls once.
     { method: 'POST', path: '/api/alarms/:key/retry', handler: ({ params, res }) => {
       if (!retryRefused(db, params.key)) throw httpError(404, 'no refused alarm with that key');

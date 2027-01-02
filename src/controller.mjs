@@ -59,7 +59,6 @@ import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
 import { faultOf, intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
-import { WAITING_JOB, waitingPass, markTried, PASS_MS as WAITING_PASS_MS, MAX_RUNS as MAX_WAITING } from './waiting.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ENGINE_AWAY_TEXT, isGithubLimit, isMachineFault, isVerdict, isNetStall, isPrPace, prTurnCause, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits, endOldHolds } from './until.mjs';
@@ -844,7 +843,7 @@ export function createController(db0, cfg) {
     // A waiting run whose pull request is merged and whose step is no agent step (a merge or check wait) has only the engine's closing
     // steps left: it starts no agent and takes no slot, so a stream that is off holds it no longer.
     const closing = r => { if (r.state !== 'waiting' || db.pr(r.id) === null) return false; const h = db.waitingStep(r.id); return !!h && !resumesIntoWork(db, r, h) && mergeRecorded(db, r.id, r.ticket); };
-    return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || r.job === PROOF_JOB || r.job === WAITING_JOB || mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null)) || closing(r)); };
+    return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || r.job === PROOF_JOB || mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null)) || closing(r)); };
   };
   // Behind a stop sign nothing is read or asked: a note there stays unread until the sign is off.
   // Read from the tick's board view (db.board), one per board change; its stop-sign memo is shared until the board changes.
@@ -880,7 +879,7 @@ export function createController(db0, cfg) {
     const moves = mover();
     // A run that no plan stops: one with a pull request that finishes, an outcome's side work, or one whose agent work is over.
     const stays = (r, t) => checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null)
-      || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || r.job === WAITING_JOB || (db.children(t.id).length > 0 && readyHold(db, t)?.code === 'kids') || agentDone(db, r)));
+      || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && readyHold(db, t)?.code === 'kids') || agentDone(db, r)));
     // A change of order stops a run only for an Urgent ticket that the start plan cannot seat (no free cell of any kind it may take)
     // and that may take this run's cell: a local cell goes to any ticket, a cell of the other machine to one that may run there. Each
     // such ticket stops one run, the lowest ranked first. Any other run the order drops finishes, and the new order applies to the
@@ -1502,9 +1501,6 @@ export function createController(db0, cfg) {
     }
     if (adapters.agent?.burst) db.kv(WANT, noRoomRecheck(db) ? Math.min(wanted, 1) : wanted);
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
-    // What each proof line that is not met waits on (src/waiting.mjs), last. It holds no slot, so work that waits for one does not stop it:
-    // on a busy board it would never run.
-    if (!(load?.busy || outage)) { try { started += await startWaiting(); } catch (e) { log(`waiting runs not started: ${e.message ?? e}`); } }
     // Work that waits while a slot is free (src/idle-wait.mjs): the free slots of each place that is up, after this pass's starts. A
     // machine held for load or down, or an outage that holds every start, frees no slot.
     try {
@@ -1605,6 +1601,8 @@ export function createController(db0, cfg) {
   async function startProofChecks(stopped) {
     // A press of Check now that has not ended and has no read running here (the engine started again) is read again (src/check-presses.mjs).
     resumePresses(db, p => { readPress(db, p, { ctx: readContext(adapters), adapters }).catch(e => log(`press ${p.id} read failed: ${e.message ?? e}`)); });
+    // The job `waiting` is gone (the proof check writes the waits): a run an older engine left open ends here, never resumed with no runbook.
+    for (const r of db.openRuns()) if (r.job === 'waiting') db.moveRun(r.id, ['running', 'waiting', 'interrupted'], 'cancelled', { reason: 'withdrawn' });
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start
     const heldOnSlot = (d, why) => { if (db.kv(`${HELD_ON}${d.outcome}`) !== why) db.kv(`${HELD_ON}${d.outcome}`, why); };
@@ -1683,40 +1681,6 @@ export function createController(db0, cfg) {
     return n;
   }
 
-  // What each proof line that is not met waits on (src/waiting.mjs): one run of the job `waiting` for an outcome the pass names, beside
-  // the slots (a side job), at most MAX_WAITING at work at once and never ahead of ticket work: nothing starts while a ticket the plan
-  // passed over or a proof check waits for a place, and one side job's room is always left for filing and reports. The pass over the
-  // board's lines runs at most once each WAITING_PASS_MS and yields between outcomes; a work stream that is off and an outcome behind a
-  // stop sign start nothing and get the code's own rows.
-  let waitingDue = [], waitingAt = 0;
-  async function startWaiting() {
-    if (!runbooks[WAITING_JOB]) return 0;
-    if (db.now() - waitingAt >= WAITING_PASS_MS) {
-      waitingAt = db.now();
-      const paused = pausedLanes(), L = layoutOf(lanes, slots, pools), B = board(db, L);
-      const nameOf = t => { const at = B.route(t) ?? t.lane ?? null, l = [...L.lanes, ...L.pools].find(x => x.id === at); return l ? String(l.name ?? l.id).replace(/^\d+\.\s*/, '') : at; };
-      waitingDue = await waitingPass(db, { off: t => (paused(t) ? nameOf(t) : null), held: behindSign, parentJob: adapters.tracker?.parentJob ?? 'review', pause: () => gap('waiting') });
-    }
-    if (!waitingDue.length || sideRoom(db, sideJobs) <= 1) return 0;
-    const open = db.openRuns();
-    let n = 0, working = open.filter(r => r.job === WAITING_JOB).length, route;
-    while (waitingDue.length && working < MAX_WAITING && sideRoom(db, sideJobs) > 1) {
-      const id = waitingDue.shift(), t = db.ticket(id);
-      if (!t || open.some(r => r.ticket === id && r.job === WAITING_JOB)) continue;
-      route ??= board(db, layoutOf(lanes, slots, pools)).route;
-      const runId = `${id}#waiting-${db.now()}-${++seq}`;
-      const began = db.tx(() => {
-        if (!db.startRun({ id: runId, ticket: id, job: WAITING_JOB, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(WAITING_JOB) })) return false;
-        markTried(db, id);
-        return true;
-      });
-      if (!began) continue;
-      log(`${id} waiting run ${runId}: what its proof lines wait on`);
-      launch(runId); n++; working++;
-    }
-    return n;
-  }
-
   // An outcome that closed gets its done report (src/report.mjs): one run at a time for an outcome, at most MAX_REPORTS at work at
   // once. A report run that waits on the owner does not count: two of them would stop every other report (a backfill of 80 did).
   const MAX_REPORTS = 2;
@@ -1758,7 +1722,7 @@ export function createController(db0, cfg) {
   const saidLeft = (id, state, text) => { if (leftSaid.get(id) !== state) { leftSaid.set(id, state); log(text); } };
   // true: it may go on. 'far': it holds a place on the other machine with no free slot there (the caller places it again, placedBack). 'cell': it keeps its place here and has no free local cell (the caller keeps it in `lacking`). false: any other reason.
   function mayGo(r, held, dead) {
-    if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WAITING_JOB || !resumesIntoWork(db, r, held)) return true;
+    if (r.job === FILING_JOB || r.job === REPORT_JOB || !resumesIntoWork(db, r, held)) return true;
     // A proof check and a review ask for a slot of their stream and of this machine. A proof check asks no hold of its outcome's ticket.
     if (hereHeld(r)) { localCell(r, held); return 'cell'; } // localCell says it when no local slot is set
     if (r.job === PROOF_JOB) return true;
