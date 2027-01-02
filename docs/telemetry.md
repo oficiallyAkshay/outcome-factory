@@ -104,7 +104,7 @@ When the engine meets a fault, it sends `engine_fault`, only when usage sharing 
 | `idle_minutes` | count | For a stuck run: the minutes since its last progress. |
 | `error_name` | short word | For a thrown error: its class, from a fixed list. |
 | `error_code` | short word | For a thrown error: its Node error code, from a fixed list. |
-| `cause` | short word | Why the step broke: a cause code of the engine's fixed list, or a send-back word for a loop of send-backs. |
+| `cause` | short word | Required on every report. Why the step broke: a cause code of the engine's fixed list, or a send-back word for a loop of send-backs. |
 | `origin` | short word | Where a thrown error came from: ours (a file of our code is named), outside (no frame of ours), none (nothing was thrown) or unplaced (thrown, but the program could not record where). |
 | `mac_version` | version | The version of the Mac app that runs the engine. |
 

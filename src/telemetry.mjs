@@ -49,7 +49,9 @@ function check(f, v, at) {
     }
     case 'group': {
       if (!v || typeof v !== 'object' || Array.isArray(v)) refuse(at, 'is not a group');
-      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, f.fields[k] ? check(f.fields[k], x, `${at}.${k}`) : notListed(`${at}.${k}`)]));
+      const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, f.fields[k] ? check(f.fields[k], x, `${at}.${k}`) : notListed(`${at}.${k}`)]));
+      for (const [k, g] of Object.entries(f.fields)) if (g.required && v[k] === undefined) refuse(`${at}.${k}`, 'is required and missing');
+      return out;
     }
     default: return refuse(at, `has an unknown type ${f.type}`);
   }

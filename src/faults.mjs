@@ -37,7 +37,8 @@ export function faultProps(kind, place = {}, { connector, appVersion, step, erro
   const org = listed(origin, ORIGINS) ?? (place.file ? 'ours' : 'none');
   if (org === 'ours' && place.file) Object.assign(out, { file: place.file, line: place.line, place: `${place.file}:${kind}` }, place.function ? { function: place.function } : {});
   out.origin = org === 'ours' && !place.file ? 'unplaced' : org;
-  if (listed(cause, CAUSES)) out.cause = cause;
+  // Every report names a cause: a kind with no cause of its own says so with the listed word for it, or unknown.
+  out.cause = listed(cause, CAUSES) ?? listed(kind, CAUSES) ?? 'unknown';
   if (kind === 'connect') out.connector = connectorOf(connector);
   if (kind === 'stuck' && step) Object.assign(out, STEP_KINDS.includes(step.kind) ? { step_kind: step.kind } : {}, step.kind === 'code' && SYMBOL.test(step.run ?? '') && step.run.length <= 80 ? { step: step.run } : {},
     Number.isFinite(step.idleMinutes) ? { idle_minutes: Math.max(0, Math.floor(step.idleMinutes)) } : {});
