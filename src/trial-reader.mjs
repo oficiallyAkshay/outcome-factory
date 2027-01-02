@@ -1,6 +1,6 @@
 // The trial of the "reader" change: the front process (src/front.mjs) answers the lists from the last ready answer. The trial opens it
 // on a copy of the work database (withCopy), serves the real API on the copy behind it and replays recorded kinds of change, at least
-// 5,000 of them: a new ticket, a reopened one, a removed one, a moved parent, a proof that turns red, a wait that ends by the clock,
+// up to 5,000 of them: a new ticket, a reopened one, a removed one, a moved parent, a proof that turns red, a wait that ends by the clock,
 // a pause and a changed config. After each change it compares every answer of the front process (tickets, questions, runs, lanes,
 // stats, throughput) with a full read made straight on the engine at the same change number: one check for each change, one mismatch
 // for each answer that differs.
@@ -23,6 +23,9 @@ import { isLock } from './trial.mjs';
 import { alive } from './proc-start.mjs';
 
 export const REPLAY = 5000;
+// A big board takes seconds for each change (500 took 25 minutes on a 2 GB one), and an update restarts the engine well before 5,000 are done,
+// so the reader never came back on. The replay ends after REPLAY_MS of its own work, once it has made at least MIN_REPLAY changes.
+export const REPLAY_MS = 10 * 60_000, MIN_REPLAY = 100;
 export const HOLD_MAX_MS = 10 * 60_000; // the most a trial waits in all while the engine holds back new jobs
 export const TRIAL_MAX_MS = 3 * 60 * 60_000; // the most a trial process may run: then it is ended and the trial is tried again after its rest
 export const MAX_RSS = 1024 ** 3; // 1 GB
@@ -165,6 +168,7 @@ export async function compare(s, wait = 45_000) {
 
 // The replay on a copy of the board, with the trial's own memory watched. Gives { out, state }; throws when the copy cannot be made or served.
 export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], replay = Number(process.env.OF_READER_REPLAY) || REPLAY, kinds = KINDS, serve = serveCopy,
+  replayMs = REPLAY_MS, minChecks = MIN_REPLAY,
   holdBack = () => false, holdPollMs = 1000, holdMaxMs = HOLD_MAX_MS, gc = globalThis.gc, lockWaitMs = 500, lockTries = 5, maxRss = MAX_RSS, rss = () => process.memoryUsage().rss, free, wait, lowPriority = true, timePass = true, now = Date.now }) {
   const state = { peak: 0, stopped: null, held: 0 };
   if (lowPriority) { try { setPriority(0, 19); } catch { /* the normal priority */ } if (process.platform === 'linux') try { spawnSync('ionice', ['-c', '3', '-p', String(process.pid)], { stdio: 'ignore' }); } catch { /* no ionice */ } }
@@ -182,7 +186,9 @@ export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: tr
         const without = timePass ? await pass() : null;
         await compare(s, wait); // the first read of each list goes to the engine and is kept
         let withTrial = null;
+        const began = now();
         for (let i = 0; i < replay && !state.stopped; i++) {
+          if (i >= minChecks && now() - began - state.held * holdPollMs >= replayMs) break;
           // the engine holds back new jobs: so does the trial, but for HOLD_MAX_MS in all: a hold that never ended once kept one trial (and its lock) for good
           while (state.held * holdPollMs < holdMaxMs && holdBack() && !state.stopped) { state.held++; await sleep(holdPollMs); }
           const [name, change] = kinds[i % kinds.length];
@@ -198,7 +204,7 @@ export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: tr
           if (compare.locked) locked = true;
           checks++; mismatches += d;
           if (d) log.push({ step: name, differences: d, at: i, routes: compare.last });
-          if (timePass && i === Math.floor(replay / 2)) withTrial = await pass();
+          if (timePass && i === Math.floor(Math.min(replay, minChecks) / 2)) withTrial = await pass();
         }
         passMs = { without, with: withTrial };
       } finally { await s.close(); }

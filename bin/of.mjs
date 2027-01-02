@@ -630,7 +630,7 @@ const commands = {
     // The light-window trial the same way: a start with no valid record for its files runs it on a copy and, on a pass, switches it on.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
-    // The reader trial, last: it replays 5,000 changes on a copy, at low priority; on a pass the front process takes the port at the next start.
+    // The reader trial, last: it replays up to 5,000 changes on a copy, for about 10 minutes, at low priority; on a pass the front process takes the port at the next start.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('reader-trial', () => readerTrialAtStart({ guard: g, alarm: a => b.db.alarm(a), clearAlarm: k => b.db.clearAlarm(k), dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db), isolate: true }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
