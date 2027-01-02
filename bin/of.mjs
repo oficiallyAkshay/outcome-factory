@@ -55,7 +55,7 @@ import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
 import { runsCount, runsJob } from '../src/chats-runs.mjs';
 import { answersCount, fingerprint, runAnswers, answersJob } from '../src/chat-answers.mjs';
 import { chatReplies } from '../src/chat-replies.mjs';
-import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
+import { plantedPress, browserDrive, plantUrl, plantHours, pagePick } from '../src/chat-plant.mjs';
 import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
 import { chromeLoad, chromeShot, findChrome } from '../src/page-chrome.mjs';
 import { liveShooter } from '../src/live-shot.mjs';
@@ -787,7 +787,7 @@ const commands = {
       // The agent's runs through the live chat (src/chats-runs.mjs): off until chat.runs names its outcome, cases and released code.
       chatRuns: { hours: () => 1 / 6, first: 200_000, run: work.track('chatRuns', serial(e => console.error(`chat runs: ${e.message}`))(async () => { await runsJob(b); return true; })) },
       // The planted chat press (src/chat-plant.mjs): every 15 minutes, by turns on a question and a proof, on chatPlant.url or else the engine's own page server.
-      chatPlant: { hours: () => plantHours(b.cfg), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { const r = await plantedPress(b.db, browserDrive({ pictures: join(dirname(resolve(b.cfg.db)), 'state', 'chat-press'), ...b.cfg.chatPlant, url: plantUrl(b.cfg) })); if (r.error) console.error(`planted chat press failed: ${r.error}`); await opensJob(b, { file: async plan => { const f = await fileFiling(b.db, b.adapters, plan); return f.receipt?.rows?.find(x => x.row === 'ticket')?.id ?? null; } }); return true; })) },
+      chatPlant: { hours: () => plantHours(b.cfg), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { const r = await plantedPress(b.db, browserDrive({ pictures: join(dirname(resolve(b.cfg.db)), 'state', 'chat-press'), ...b.cfg.chatPlant, url: plantUrl(b.cfg) }), undefined, pagePick(b.cfg)); if (r.error) console.error(`planted chat press failed: ${r.error}`); await opensJob(b, { file: async plan => { const f = await fileFiling(b.db, b.adapters, plan); return f.receipt?.rows?.find(x => x.row === 'ticket')?.id ?? null; } }); return true; })) },
       // Each kept page with no record is loaded in a real headless Chrome and gets one (src/page-loads.mjs): at engine start, then each minute.
       pageLoads: { hours: () => 1 / 60, first: 20_000, run: work.track('pageLoads', serial(e => console.error(`page loads: ${e.message}`))(async () => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
