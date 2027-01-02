@@ -30,6 +30,12 @@ export async function driveBrowser({ place, ticket, ended = null }, { appUrl, to
     // The page's token meta is set by the engine, so the app is signed in; click the Open page control inside the planted card.
     // The control counts only once the page has finished loading: a click on a button whose script has not run yet starts no press.
     const script = `(() => { if (document.readyState !== 'complete') return false; const t = ${JSON.stringify(ticket)}; const b = [...document.querySelectorAll('[data-open-page]')].find(x => { for (let e = x; e; e = e.parentElement) if (e.textContent.includes(t) || e.getAttribute('data-ticket') === t) return true; return false; }); if (!b) return false; b.click(); return true; })()`;
+    // The graph draws a question only inside its question box, and the Needs page one question at a time: when no control is drawn yet,
+    // the press opens the planted ticket's box (its graph node, or its own Needs address) and looks again.
+    const opener = `(() => { if (document.readyState !== 'complete') return false; const t = ${JSON.stringify(ticket)}; if (document.querySelector('[data-open-page]')) return false;
+      if (${JSON.stringify(place)} === 'needs') { const h = '#/needs/' + t; if (location.hash !== h) { location.hash = h; return true; } return false; }
+      const n = [...document.querySelectorAll('[data-ticket="' + t + '"], [data-node="' + t + '"], [data-id="' + t + '"]')].find(x => !x.matches('[data-open-page]')); if (!n) return false; n.dispatchEvent(new MouseEvent('click', { bubbles: true })); return true; })()`;
+    let opened = 0;
     for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(500)) {
       const r = await send('Runtime.evaluate', { expression: script, returnByValue: true });
       if (r.result?.value === true) {
@@ -37,6 +43,7 @@ export async function driveBrowser({ place, ticket, ended = null }, { appUrl, to
         for (const end = Date.now() + endMs; ended && !ended(); await sleep(200)) if (Date.now() > end) { link.close(); throw new Error('the app pressed Open page but the press has no end record'); }
         link.close(); return;
       }
+      if (opened < 3 && (await send('Runtime.evaluate', { expression: opener, returnByValue: true })).result?.value === true) opened++;
     }
     throw new Error(`no Open page control on the planted card at ${place}`);
   } finally {
