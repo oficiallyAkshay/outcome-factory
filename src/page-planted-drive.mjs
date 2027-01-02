@@ -9,9 +9,12 @@ import { launchChrome, chromePort, pageLink } from './cdp-link.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
 
 // Where each place is in the app (the app's own addresses), overridable in the config as `pagePress.places`.
-export const PLACE_PATHS = { needs: '/#/needs', graph: '/#/graph/~/{ticket}', sheet: '/#/ticket/{ticket}' };
+// `{stream}` is the planted ticket's own work stream (plantedStream): the app opens a graph or Needs address with no stream in the stream
+// of the picked outcome, the last one kept or the first open outcome's, where the planted card is not drawn. With no stream the part is left out.
+export const PLACE_PATHS = { needs: '/#/needs{@stream}', graph: '/#/graph{@stream}/~/{ticket}', sheet: '/#/ticket/{ticket}' };
+export const placeUrl = (path, { ticket, stream = null }) => String(path).replace('{@stream}', stream ? `/@${stream}` : '').replace('{ticket}', ticket);
 
-export async function driveBrowser({ place, ticket, ended = null }, { appUrl, token, places = PLACE_PATHS, timeoutMs = 30_000, endMs = 20_000, chrome = chromePath() } = {}) {
+export async function driveBrowser({ place, ticket, ended = null }, { appUrl, token, places = PLACE_PATHS, stream = null, timeoutMs = 30_000, endMs = 20_000, chrome = chromePath() } = {}) {
   if (!chrome) throw new Error('no Chrome for Testing on this machine');
   // A Chrome that dies at its first start, or never writes its port on a loaded machine, is started once more on a fresh profile.
   let dir, child, port = 0;
@@ -25,7 +28,8 @@ export async function driveBrowser({ place, ticket, ended = null }, { appUrl, to
     if (!port) throw new Error('Chrome did not start');
     const link = await pageLink(port);
     const send = (method, params) => link.send(method, params);
-    const url = `${appUrl}${String(places[place] ?? PLACE_PATHS[place]).replace('{ticket}', ticket)}`;
+    const url = `${appUrl}${placeUrl(places[place] ?? PLACE_PATHS[place], { ticket, stream })}`;
+    const needsHash = '#' + placeUrl(PLACE_PATHS.needs, { ticket, stream }).split('#')[1] + '/' + ticket;
     await send('Page.navigate', { url });
     // The page's token meta is set by the engine, so the app is signed in; click the Open page control inside the planted card.
     // The control counts only once the page has finished loading: a click on a button whose script has not run yet starts no press.
@@ -33,7 +37,7 @@ export async function driveBrowser({ place, ticket, ended = null }, { appUrl, to
     // The graph draws a question only inside its question box, and the Needs page one question at a time: when no control is drawn yet,
     // the press opens the planted ticket's box (its graph node, or its own Needs address) and looks again.
     const opener = `(() => { if (document.readyState !== 'complete') return false; const t = ${JSON.stringify(ticket)}; if (document.querySelector('[data-open-page]')) return false;
-      if (${JSON.stringify(place)} === 'needs') { const h = '#/needs/' + t; if (location.hash !== h) { location.hash = h; return true; } return false; }
+      if (${JSON.stringify(place)} === 'needs') { const h = ${JSON.stringify(needsHash)}; if (location.hash !== h) { location.hash = h; return true; } return false; }
       const n = [...document.querySelectorAll('[data-ticket="' + t + '"], [data-node="' + t + '"], [data-id="' + t + '"]')].find(x => !x.matches('[data-open-page]')); if (!n) return false; n.dispatchEvent(new MouseEvent('click', { bubbles: true })); return true; })()`;
     let opened = 0;
     for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(500)) {
