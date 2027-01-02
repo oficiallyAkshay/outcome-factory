@@ -13,7 +13,16 @@ process.once('message', ({ socket, token, db, web, port, sampleMs, api }) => {
   const guard = db ? trialGuard({ file: trialFile(db) }) : null;
   const front = createFront({ readerOn: () => { try { return !guard || guard.active('reader'); } catch { return true; } }, socket, token, db, web, sampleMs, api, onReading: r => { try { process.send(({ reading: r })); } catch {} }, log: m => console.error(`front: ${m instanceof Error ? m.message : m}`) });
   // A stray fault in the front process is told to the engine and survived: a read proxy that ends for one rejected promise sends every read to the engine until it starts again.
-  const fault = e => { const m = String(e?.stack ?? e?.message ?? e).split('\n').slice(0, 3).join(' | '); console.error(`front: survived a fault: ${m}`); try { process.send({ fault: m }); } catch {} };
+  // It survives a few faults, never a loop of them: a fault with no engine to tell, or the sixth in a minute, ends the process as before.
+  const faults = [];
+  const fault = e => {
+    const m = String(e?.stack ?? e?.message ?? e).split('\n').slice(0, 3).join(' | '), t = Date.now();
+    while (faults.length && t - faults[0] > 60_000) faults.shift();
+    faults.push(t);
+    try { console.error(`front: ${faults.length > 5 || !process.connected ? 'ended by' : 'survived'} a fault: ${m}`); } catch {}
+    if (faults.length > 5 || !process.connected) return process.exit(1);
+    try { process.send({ fault: m }); } catch {}
+  };
   process.on('uncaughtException', fault); process.on('unhandledRejection', fault);
   // Its memory goes to the engine every 5 seconds, so the engine can say how much the front process held when it died.
   setInterval(() => { try { const u = process.memoryUsage(); process.send({ memory: { rss: u.rss, heapUsed: u.heapUsed, external: u.external } }); } catch {} }, MEMORY_EVERY_MS).unref();
