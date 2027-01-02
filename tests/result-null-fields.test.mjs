@@ -20,3 +20,10 @@ test('an empty needs list is no need, not a shape fault', () => {
   assert.equal(got.status, 'blocked');
   assert.equal('needs' in got, false);
 });
+
+test('a needs list of blank entries is no need, and blank entries are cut from a real one', () => {
+  const blank = parseResult('RESULT: {"status":"blocked","result":"away","needs":[""," "]}');
+  assert.equal('needs' in blank, false);
+  const mixed = parseResult('RESULT: {"status":"blocked","result":"away","needs":["engine",""]}');
+  assert.deepEqual(mixed.needs, ['engine']);
+});
