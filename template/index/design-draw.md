@@ -1,6 +1,6 @@
 # Design drawing
 
-Read the brief the step before wrote. Draw each option as its own, clearly different direction. Design each option inside the real full page of the product, never as a cropped or separate picture. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself): the whole page at desktop and at phone width, in real states, the state with no data included.
+Read the brief the step before wrote. Draw each option as its own, clearly different direction. Design each option inside the real full page of the product, never as a separate mock. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself): a screen whose brief names a `part` is pictured cut to that part (the capture command does it, with today's beside it), so a fault elsewhere on the page is not read as what ships; every other screen is the whole page at desktop and at phone width, in real states, the state with no data included.
 
 Every picture shows the real running app, or its copied page, with real or test content. The engine refuses a made-up background, a generated picture and a hand-written mock page. Name in `design.content` the source of each picture your page shows: the running app, a repository file or a ticket file. When the app cannot run on this machine, end blocked and name what is missing in `needs`.
 

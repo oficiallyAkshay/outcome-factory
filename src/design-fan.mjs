@@ -23,6 +23,21 @@ function statesOf(screen) {
   return out.size ? [...out.values()] : ['full'];
 }
 
+// A change that only removes or alters one part of a screen names it: `part` is the CSS selector of what holds the change, and
+// its pictures are cut to it; `unchanged` says what stays as it is. The selector goes into a quoted shell word, so it holds no
+// single quote.
+function partOf(screen) {
+  const part = text(screen.part) ? screen.part.trim() : '';
+  if (!part || part.length > 160 || part.includes("'")) return {};
+  return { part, ...(text(screen.unchanged) && { unchanged: screen.unchanged.trim().replace(/\s+/g, ' ').slice(0, 200) }) };
+}
+
+// The line under a look question whose pictures are cut to a part, or ''.
+export function partsLine(outputs) {
+  return screensOf(outputs).filter(s => s.part).map(s => `${s.name}: the pictures show only the part that changes, cut from the real screen (today- is how it looks now). ` +
+    `Not changed: ${(s.unchanged ?? 'everything outside that part').replace(/[.\s]+$/, '')}.`).join(' ');
+}
+
 // The screens the brief listed that a helper can own, each id once. `shared` is the folder of the shared style and `shots` that of
 // the captures, so no screen takes them.
 export function screensOf(outputs) {
@@ -31,7 +46,7 @@ export function screensOf(outputs) {
     if (out.length === SCREENS_MAX) break;
     if (!s || typeof s.id !== 'string' || !SCREEN_ID.test(s.id) || seen.has(s.id) || !text(s.name) || !text(s.what)) continue;
     seen.add(s.id);
-    out.push({ id: s.id, name: s.name, what: s.what, states: statesOf(s) });
+    out.push({ id: s.id, name: s.name, what: s.what, states: statesOf(s), ...partOf(s) });
   }
   return out;
 }
