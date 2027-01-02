@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { plan, pace, ratesOf, creditAhead, unitsAhead, expectedExtra, FIXED } from '../src/throughput.mjs';
+import { lineProof } from '../src/plan-time.mjs';
 
 const lanes = [{ id: 'a', slots: 1, off: false }, { id: 'b', slots: 1, off: false }];
 const T = (id, o = {}) => ({ id, job: 'build', intent: 'open', stage: 'ready', blockers: [], rank: 0, ...o });
@@ -163,6 +164,13 @@ test('expected work, a proof and an outcome that waits on another give the figur
   assert.deepEqual(b.holds, [{ from: 'b', work: 1.07, hours: 1.07 }], 'the answer frees the held ticket and its expected line');
   assert.equal(run(rows, { asking: new Set(['Q']), each: 0, now }).queued, 0.91, 'with no expected work only the filed tickets count');
   assert.equal(p.queued, 2.41, 'queued counts filed and expected work');
+});
+
+test('a proof that must hold a year or more is no wait in the plan, before its hold starts and while it runs', () => {
+  const now = Date.UTC(2027, 0, 2, 12), line = (count, mark) => ({ state: 'open', at: now, mark, proof: { trigger: { type: 'clock', every: 2, unit: 'hours' }, window: { count, unit: 'days' } } });
+  const running = { state: 'waiting', reason: 'held since 4:10 PM on 1 Jan, until 4:10 PM on 29 Dec 2036' };
+  assert.deepEqual([lineProof(line(3650), now, false), lineProof(line(3650), now, true), lineProof(line(3650, running), now, false)], [{ after: 0 }, { after: 0 }, { after: 0 }]);
+  assert.deepEqual(lineProof(line(3), now, false), { at: 74 }, 'a short hold still counts');
 });
 
 test('the expected work of a line is the later tickets of the outcomes finished, per line', () => {
