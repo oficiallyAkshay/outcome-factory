@@ -291,3 +291,17 @@ test('GET /api/chat-opens gives the count and the reasons of the live presses, a
     assert.match(why.out, /^\d+\nstore: the live engine\n/);
   } finally { srv.close(); }
 });
+
+test('a browser or an app that failed once is no cause after a later planted press got past it (the live lines that held the count at 0)', () => {
+  const db = board(); cases(db);
+  const fail = (t, reason, place = 'graph') => { const { id } = pressStart(db, { ticket: PLANTED_OPEN, place }, t); pressEnd(db, id, { outcome: 'failed', reason }, t + 50); };
+  fail(NOW - 9000, 'puppeteer-core is not installed beside the engine (Cannot find package)');
+  fail(NOW - 8000, 'Navigation timeout of 30000 ms exceeded');
+  assert.ok(chatOpens(db, NOW).why.some(l => /^missing: the press browser/.test(l)) === false, 'the newest failure is the timeout, so the browser is named no more');
+  assert.ok(chatOpens(db, NOW).why.some(l => /^missing: the app did not answer/.test(l)));
+  fail(NOW - 7000, 'No element found for selector: [data-question="planted-chat-open"]');
+  const r = chatOpens(db, NOW);
+  assert.equal(r.count, 0);
+  assert.equal(r.why.some(l => /^missing: the (press browser|app did not answer)/.test(l)), false, r.why.join('\n'));
+  assert.ok(r.why.some(l => l.startsWith('last reset: a press with no working field:') && l.includes('No element found')));
+});
