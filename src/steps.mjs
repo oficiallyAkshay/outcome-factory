@@ -647,17 +647,19 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // Only its `look` is kept: the minutes to the review's next look, for standing work the outcome gives it on a clock (src/watch.mjs judgedRows).
   const proven = new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line));
   const looks = new Map((Array.isArray(r.lines) ? r.lines : []).filter(l => proven.has(l?.line) && Number.isFinite(l.look) && l.look >= 0).map(l => [l.line, l.look]));
+  // A wait the review gave on a line with a proof is dropped with the entry, yet it is still a wait: the verdict stands (live, 2027-01: a wait on a proof line failed the step).
+  const proofWait = !only && Array.isArray(r.lines) && r.lines.some(l => proven.has(l?.line) && l?.result === 'wait');
   if (!only && Array.isArray(r.lines)) r = { ...r, lines: r.lines.filter(l => !proven.has(l?.line)).map(withoutEmpty) };
   // Lines the completion audit adds (`newLines`), for a finding that fits none: only a whole review that wants more work.
   const newLines = !only && !gapLookOf(outputs) && r.verdict === 'more' && Array.isArray(r.newLines) ? r.newLines.filter(said) : [];
   if (newLines.length && Array.isArray(r.lines)) { const have = db.lines(ticket.id).length; r = { ...r, lines: r.lines.filter(l => !(l?.line > have)) }; }
   // A review that says wait while every line it judged is met or not met (none waits, no proof line is open) has nothing to look at later:
   // its not met lines are work to file, so the verdict reads more (live, 2026-12: a wait of this kind failed the step three times).
-  if (!only && r.verdict === 'wait' && Array.isArray(r.lines) && r.lines.some(l => l?.result === 'not met') && !r.lines.some(l => l?.result === 'wait') && !db.lines(ticket.id).some(l => l.proof && l.state !== 'met')) r = { ...r, verdict: 'more' };
+  if (!only && !proofWait && r.verdict === 'wait' && Array.isArray(r.lines) && r.lines.some(l => l?.result === 'not met') && !r.lines.some(l => l?.result === 'wait') && !db.lines(ticket.id).some(l => l.proof && l.state !== 'met')) r = { ...r, verdict: 'more' };
   // The same wait where every line it judged is met has nothing to look at later either: the lines hold, so the verdict reads met.
-  if (!only && r.verdict === 'wait' && Array.isArray(r.lines) && r.lines.length && r.lines.every(l => l?.result === 'met') && !db.lines(ticket.id).some(l => l.proof && l.state !== 'met')) r = { ...r, verdict: 'met' };
+  if (!only && !proofWait && r.verdict === 'wait' && Array.isArray(r.lines) && r.lines.length && r.lines.every(l => l?.result === 'met') && !db.lines(ticket.id).some(l => l.proof && l.state !== 'met')) r = { ...r, verdict: 'met' };
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
-  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: withEngine(rules.filing?.machines) });
+  const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: withEngine(rules.filing?.machines), proofWait });
   if (!only && Array.isArray(r.lines) && !gapLookOf(outputs)) r = { ...r, lines: [...r.lines, ...[...proven].map(line => ({ line, ...(looks.has(line) ? { look: looks.get(line) } : {}) }))] };
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line without a proof gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
   // A line waived or dropped on an answer that is not the owner's, or that does not exist, is refused (the line would close unchecked).

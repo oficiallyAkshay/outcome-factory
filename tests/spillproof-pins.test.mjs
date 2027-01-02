@@ -62,7 +62,7 @@ test('the hourly step lists the repository that pins an older release, then clea
     },
   };
   const pin = async slug => (slug === 'o/R' ? state : 'current');
-  assert.deepEqual(await watchPins(db, { kernel, pin }), { opened: ['o/R'], behind: ['o/R'] });
+  assert.deepEqual(await watchPins(db, { kernel, pin }), { opened: ['o/R'], behind: ['o/R'], failed: [] });
   assert.equal(db.alarms().length, 0, 'a pin pull request just opened is no fault');
   state = 'pending';
   await watchPins(db, { kernel, pin });
@@ -97,7 +97,7 @@ test('a repository whose write fails gets an alarm with the reason, and the othe
     return 'opened';
   };
   const out = await watchPins(db, { kernel, pin, log: m => logs.push(m) });
-  assert.deepEqual(out, { opened: ['o/Good'], behind: ['o/Good'] });
+  assert.deepEqual(out, { opened: ['o/Good'], behind: ['o/Good'], failed: ['o/Bad'] });
   assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /could not be moved: GitHub write api.put did not take a turn$/);
   assert.ok(logs.some(m => /o\/Bad/.test(m)));
   // Once its pull request opens the alarm it has stays (no new one is raised) until the pin is current.
@@ -407,4 +407,18 @@ test('an old pin pull request whose check failed on a branch behind the default 
   assert.ok(!r.f.calls.some(a => a[1] === 'rerun')); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
   r = await run(0);
   assert.ok(!r.f.calls.some(a => a[1] === 'update-branch')); assert.ok(r.f.calls.some(a => a[1] === 'rerun' && a[2] === '55'));
+});
+
+test('a write refused for a stale sha is sent again with the sha read fresh from the pin branch', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) });
+  const inner = f.kernel.gh; let puts = 0;
+  f.kernel.gh = async args => {
+    if (args[1] === '-X') { f.calls.push(args); puts++; if (puts === 1) throw new Error('.github/workflows/ci.yml does not match blob1'); return '{}'; }
+    if (args[1].includes('ci.yml?ref=spillproof-')) return JSON.stringify({ content: b64(wf(OLD)), sha: 'blob2' });
+    return inner(args);
+  };
+  assert.equal(await pinOne('o/R', rel, f.kernel), 'opened');
+  assert.equal(puts, 2);
+  const retry = f.calls.filter(a => a[1] === '-X').pop();
+  assert.ok(retry.includes('sha=blob2'));
 });
