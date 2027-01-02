@@ -58,7 +58,9 @@ export const plantedAddress = (url, place) => `${url}${String(url).includes('?')
 // The browser, through puppeteer-core when it is installed beside the engine; the engine has no dependency of its own. Without it the
 // press is recorded as failed, so the count stays 0 and `--why` says so. The selectors are the app's: set under `chatPlant.selectors`.
 const PUPPETEER = 'puppeteer-core';
-export function browserDrive({ url, chrome = chromePath(), selectors = {}, load = () => import(PUPPETEER), pictures = null, serve = serveRelease } = {}) {
+// `token`: the engine writes none into the page it serves, so a fresh browser is signed out and every read answers 401, and the app draws no
+// planted question. The press sends the token (the engine's file token) with each call of its page.
+export function browserDrive({ url, chrome = chromePath(), selectors = {}, load = () => import(PUPPETEER), pictures = null, serve = serveRelease, token = null } = {}) {
   const s = { ...pressSelectors(), ...selectors };
   return async ctx => {
     if (!url) throw new Error('chatPlant.url is not set');
@@ -76,6 +78,7 @@ export function browserDrive({ url, chrome = chromePath(), selectors = {}, load 
     };
     try {
       page = await browser.newPage();
+      if (token) await page.setExtraHTTPHeaders({ authorization: `Bearer ${token}` });
       if (ctx.held) {
         await page.setRequestInterception(true);
         page.on('request', r => { if (/\/api\/(questions\/[^/]+\/chat|chats\/[^/]+\/[^/]+)/.test(r.url()) && r.method() === 'GET') setTimeout(() => r.continue().catch(() => {}), ctx.holdMs); else r.continue().catch(() => {}); });
@@ -92,13 +95,19 @@ export function browserDrive({ url, chrome = chromePath(), selectors = {}, load 
       };
       if (ctx.fromClosed) await show(ctx.closed); // a closed object first, then the open one with no reload
       await show(ctx.open);
+      // The closed object's note stays in the page until the app redraws: a press that read it would end as "the closed note on an open question"
+      // and reset the count. The press waits for the note to go before it presses the chat.
+      if (ctx.fromClosed) await page.waitForSelector(s.note, { hidden: true, timeout: 10_000 }).catch(() => {});
       const version = await page.$eval(s.version, el => el.getAttribute(VERSION_ATTR)).catch(() => undefined);
       ctx.start(version);
       await page.click(s.chat);
       // Only a shown element counts: a field or note that sits hidden in the page is no working chat. The time of the press is when the field
       // showed, not when the text was typed and Send was read: typing on a busy machine is no part of the field opening.
-      const hit = await Promise.race([page.waitForSelector(s.field, { visible: true, timeout: 10_000 }).then(() => 'field'), page.waitForSelector(s.note, { visible: true, timeout: 10_000 }).then(() => 'note')]).catch(() => 'none');
-      const shownAt = ctx.now?.();
+      let hit = await Promise.race([page.waitForSelector(s.field, { visible: true, timeout: 10_000 }).then(() => 'field'), page.waitForSelector(s.note, { visible: true, timeout: 10_000 }).then(() => 'note')]).catch(() => 'none');
+      let shownAt = ctx.now?.();
+      if (hit === 'note' && await page.$(s.field).then(f => !!f, () => false)) hit = 'field'; // both showing: the field is the working chat
+      // The driver presses the open object, so a note that shows first is the closed object's note still in the page: the press goes on to wait for the field.
+      if (hit === 'note') { hit = await page.waitForSelector(s.field, { visible: true, timeout: 10_000 }).then(() => 'field', () => 'note'); if (hit === 'field') shownAt = ctx.now?.(); }
       if (hit === 'note') return ctx.end('closed', undefined, undefined, shownAt);
       if (hit !== 'field') return ctx.end('failed', 'no field within 10 seconds', await keep());
       await page.type(s.field, 'planted press');
