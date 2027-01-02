@@ -594,6 +594,7 @@ async function auditWhole(c) {
 // back once with the fault, as a bad `parts` list does; a second one fails the step. An audit of a repository that has a record and
 // gives none keeps a record that says so.
 const POSTHOG_BACK = faults => `Your "posthog" object has a fault: ${faults.join('; ')}. Send the whole RESULT line again with the object corrected (docs/reference/faults.md).`;
+const POSTHOG_MISSING = 'Your result has no "posthog" object, so the count of bad fault reports read nothing from this audit. Send the whole RESULT line again with the object (repo, from, to, complete, reports, installs, bad, tickets and fixes; docs/reference/faults.md). If PostHog cannot be read, give "complete": false and a "gap" that says why.';
 export async function auditPosthog(c) {
   if (notItsAudit(c)) return GO;
   if (!doneAgent(c) || c.runbook.id === 'review' || onlyLands(c.step, c.outputs) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id, c.step.id)) return GO;
@@ -607,7 +608,11 @@ export async function auditPosthog(c) {
     const named = String(given.repo).trim(), gave = info?.[named]?.github ?? named;
     if (gave.toLowerCase() !== repo.toLowerCase()) return back(`audit-posthog:${c.at}`, POSTHOG_BACK([`"repo" is ${named}, and this ticket audits ${repo}`]), { otherwise: fatal(`the audit posthog repo ${named} is not the ticket repository ${repo}`, { shape: true }) });
   }
-  keepPosthog(c.db, { ticket: c.ticket.id, run: c.run, repo, posthog: given === undefined ? undefined : { ...given, repo: info?.[nowTicket(c)?.repo]?.github ? repo : given.repo }, now: new Date().toISOString() });
+  const keep = () => keepPosthog(c.db, { ticket: c.ticket.id, run: c.run, repo, posthog: given === undefined ? undefined : { ...given, repo: info?.[nowTicket(c)?.repo]?.github ? repo : given.repo }, now: new Date().toISOString() });
+  // A PostHog audit that gives no object read nothing into the count: the fallback record says "no read" and shows 0 bad. The audit goes back
+  // once for the object; a second result with none keeps the fallback, as before.
+  if (given === undefined && repo && /^Audit the PostHog fault reports of /.test(nowTicket(c)?.title ?? '')) return back(`audit-posthog-missing:${c.at}`, POSTHOG_MISSING, { settle: keep });
+  keep();
   return GO;
 }
 
