@@ -67,5 +67,13 @@ export function overheadMax(rows, now = Date.now()) {
   if (span(r) < MIN_SPAN_MS) throw fail(`only ${hours(span(r))} hours of readings since the last switch; at least 20 are needed`);
   const busy = r.filter(x => x.jobs >= MIN_JOBS);
   if (!busy.length) throw fail(`no reading with ${MIN_JOBS} or more jobs in that time`);
-  return Math.max(...busy.map(x => Object.values(x.parts).reduce((a, b) => a + b, 0)));
+  return Math.round(Math.max(...busy.map(atEightJobs)));
+}
+
+// What a reading holds with exactly eight jobs: the parts of a job (its wrapper and helpers) count for eight jobs, the rest as read.
+// A reading with 26 jobs then no longer proves more than a reading with 8.
+export function atEightJobs(x) {
+  let sum = 0;
+  for (const [k, v] of Object.entries(x.parts)) sum += x.jobs > MIN_JOBS && (k === 'wrapper' || k === 'wrapper helpers') ? v * MIN_JOBS / x.jobs : v;
+  return sum;
 }

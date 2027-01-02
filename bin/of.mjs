@@ -843,6 +843,8 @@ const commands = {
     const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
     const memoryLog = serial(e => console.error(`memory log: ${e.message}`))(async () => { logMemory(logFile(b.cfg.db), reading(await readMemoryBeside({ serve: process.pid }), Date.now(), engineCpu())); }); // beside the engine's thread, one at a time, each read with a time limit
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
+    // A start is a switch: new code runs from here, so `memory --overhead` never counts readings of the engine before it.
+    try { markMemory(logFile(b.cfg.db), 'engine start'); } catch (e) { console.error(`memory log: ${e.message}`); }
     // While a sign-in question is open: look again each hour, and at once when the owner answers (src/sign-in-live.mjs).
     const signIn = signInOf(b.db, { browser: () => b.cfg.adapters?.agent?.browser, stateDir: dirname(b.cfg.db) });
     sched.interval(serial(e => console.error(`sign-in look: ${e.message}`))(() => signIn.tick()), 30_000).unref();
