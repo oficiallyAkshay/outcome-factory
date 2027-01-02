@@ -30,6 +30,7 @@ export function parseXpc(text) {
 const WATCHER_SH = /\bof-group-watcher (\d+)\b/; // the job's own watcher, a shell (adapters/group-track.mjs)
 export function nameOf(command) {
   if (WATCHER_SH.test(command)) return 'group watcher';
+  if (/\bof-remote-guard \d+\b/.test(command)) return 'remote guard';
   if (SHELL.test(command)) return 'command';
   const words = command.split(/\s+/);
   const exe = basename(words[0]);
