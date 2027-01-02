@@ -69,9 +69,11 @@ export async function pressedPage({ served, releases = [], holdsMain }) {
 }
 
 // The page pick of the job: the served page, or the newest release that holds main of the app repository (`chatPlant.pageRepo`, owner/name;
-// unset, nothing is set aside and the served page is pressed). Whether a commit holds main is asked of GitHub: the commit is ahead of main or is main.
-export const holdsMainOf = (repo, run = execFile) => commit => new Promise(ok => run('gh', ['api', `repos/${repo}/compare/main...${commit}`, '--jq', '.status'], { timeout: 30_000 }, (e, out) => ok(!e && ['ahead', 'identical'].includes(String(out).trim()))));
-export const pagePick = (cfg, { holdsMain = holdsMainOf(cfg?.chatPlant?.pageRepo) } = {}) => async () => (cfg?.chatPlant?.pageRepo ? pressedPage({ served: await servedPage(cfg.web), releases: await pageReleases(cfg.web), holdsMain }) : null);
+// unset, nothing is set aside and the served page is pressed). Whether a commit holds main is asked of GitHub through the kernel: the commit is ahead of main or is main.
+export const holdsMainOf = (repo, kernel) => async commit => {
+  try { return ['ahead', 'identical'].includes((await kernel.get(`repos/${repo}/compare/main...${commit}`, { timeout: 30_000 })).body?.status); } catch { return false; }
+};
+export const pagePick = (cfg, kernel, holdsMain = holdsMainOf(cfg?.chatPlant?.pageRepo, kernel)) => async () => (cfg?.chatPlant?.pageRepo ? pressedPage({ served: await servedPage(cfg.web), releases: await pageReleases(cfg.web), holdsMain }) : null);
 
 // A release is opened from a small server of its folder; what is not a file of it (the engine's routes) is sent on to the engine's own page address.
 export function serveRelease(dir, engine) {
