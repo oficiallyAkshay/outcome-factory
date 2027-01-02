@@ -4,24 +4,25 @@ name: release
 # makes the version, the notes and the release: any feature, in this repository or the app's, raises the minor; otherwise the
 # patch goes up. scripts/release-switch.mjs carries the held notes of the last release, reads which outcomes are done and packs
 # the feed. Publishing to npm stays a hand step.
-# It starts when the gate finished green on main: the gate's macOS legs already ran the whole suite there, so this workflow
-# runs no suite itself. What it releases is decided by scripts/release-scope.mjs from the newest release tag, never from the
+# It starts on the push to main, not when the gate of main ends: that run takes about 27 minutes and a newer merge cancels the
+# run that waits, so a release behind it came 9 to 21 minutes late or only with a later merge. The merge itself needed the pull
+# request's required checks, so this workflow runs no suite and waits for none: it releases a commit that a merged pull request holds.
+# The job group below keeps one release at a time; a run that waits behind it is replaced by a newer push, whose commit holds the older. What it releases is decided by scripts/release-scope.mjs from the newest release tag, never from the
 # parent of one commit: a push that replaced a waiting gate run leaves no verdict on the commit that carries an engine change,
 # and the next passed commit (a test, a note) still releases it. A hand start releases the newest commit whose gate passed.
 on:
-  workflow_run: { workflows: [gate], types: [completed], branches: [main] } # zizmor: ignore[dangerous-triggers] runs only for a finished gate run of main, never for a pull request
+  push: { branches: [main] }
   workflow_dispatch:
 permissions:
   contents: write
   pull-requests: read # the kind of each merged pull request
   checks: read # the gate result of a commit (scripts/release-scope.mjs)
 env:
-  RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  RELEASE_SHA: ${{ github.sha }}
   RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/release-scope.mjs scripts/release-tags.mjs scripts/app-tag.mjs scripts/release-switch.mjs scripts/leak-scan.mjs docs/design/illustrations/** cell/VERSION .shipsheet/settings.json .github/workflows/release.yml' # a merge that changes none of these is not released
 jobs:
   release:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' # a red or cancelled gate skips the release
-    concurrency: { group: release, cancel-in-progress: false } # on the job, after its if: a run of a failed or cancelled gate never takes the place of a waiting release
+    concurrency: { group: release, cancel-in-progress: false } # one release at a time; a waiting run that a newer push replaces is held by that newer commit
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -33,7 +34,7 @@ jobs:
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
-          GATE_SHA: ${{ github.event.workflow_run.head_sha }}
+          GATE_SHA: ${{ github.sha }}
         run: | # zizmor: ignore[github-env] RELEASE_COMMIT is a commit sha that release-scope.mjs prints; no pull request text reaches it
           set -f
           sha="$(node scripts/release-scope.mjs "$GITHUB_EVENT_NAME" "$GATE_SHA")" # a gate result that cannot be read fails this step
