@@ -81,14 +81,14 @@ test('a change to any file the notes build reads starts a release', () => {
   assert.deepEqual(unwatched, [], `release.yml push paths miss files the notes build reads: ${unwatched.join(', ')}`);
 });
 
-test('a release waits for the gate on the same commit and runs no test suite itself', () => {
+test('a release starts on the push to main, waits for no gate run and runs no test suite itself', () => {
   const wf = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-  assert.match(wf, /workflow_run: \{ workflows: \[gate\], types: \[completed\], branches: \[main\] \}/);
-  assert.match(wf, /RELEASE_SHA: \$\{\{ github\.event\.workflow_run\.head_sha/, 'the release is built from the commit the gate ran on');
+  assert.match(wf, /^  push: \{ branches: \[main\] \}/m);
+  assert.doesNotMatch(wf, /workflow_run/, 'the gate run of main takes about 27 minutes and a newer merge cancels it');
+  assert.match(wf, /RELEASE_SHA: \$\{\{ github\.sha \}\}/, 'the release is built from the pushed commit');
   assert.match(wf, /ref: '\$\{\{ env\.RELEASE_SHA \}\}'/);
-  assert.match(wf, /^\s+if: .*workflow_run\.conclusion == 'success'/m, 'a red or cancelled gate skips the release');
   assert.doesNotMatch(wf, /macos|npm test|scripts\/test\.mjs|\bmac:/, 'the suite runs in the gate only');
-  assert.doesNotMatch(wf, /GITHUB_SHA/, 'no step uses the latest main commit in place of the gated one');
+  assert.doesNotMatch(wf, /GITHUB_SHA/);
 });
 
 test('a pull request merged after the commit being released is in neither its version nor its notes, and in the next release once', async () => {

@@ -109,7 +109,7 @@ test('a gate result that cannot be read releases nothing and fails with the reas
     const c = r.commit('src/a.mjs');
     assert.throws(() => r.run('workflow_run', c, new Error('the gate result of abc could not be read: HTTP 502')), /HTTP 502/);
     assert.throws(() => r.run('workflow_dispatch', null, new Error('boom')), /boom/);
-    assert.throws(() => r.run('push', c, {}), /unknown event/);
+    assert.throws(() => r.run('schedule', c, {}), /unknown event/);
     assert.throws(() => r.run('workflow_run', 'abc', {}), /head commit/);
     // The command: the commit alone on standard output, the reason on standard error, exit 1 on a bad result file.
     const file = join(r.dir, '..', `gates-${process.pid}.json`);
@@ -143,15 +143,36 @@ test('the release workflow runs the scope script before it builds, on the full h
   assert.doesNotMatch(wf, /git diff --quiet HEAD\^ HEAD/, 'the parent of one commit no longer decides');
 });
 
-test('a run from a failed or cancelled gate does not enter the release concurrency group', () => {
+test('the release job has no gate condition and keeps one release at a time', () => {
   const head = wf.slice(0, wf.indexOf('\njobs:'));
-  assert.doesNotMatch(head, /^concurrency:/m, 'a workflow-level group is taken before the job if is read');
+  assert.doesNotMatch(head, /^concurrency:/m);
+  assert.doesNotMatch(head, /workflow_run/, 'no release waits for the gate run of main');
   const job = afterJobs.slice(afterJobs.indexOf('  release:'));
-  assert.match(job, /^    if: .*workflow_run\.conclusion == 'success'/m);
+  assert.doesNotMatch(job, /^    if: /m);
   assert.match(job, /^    concurrency: \{ group: release, cancel-in-progress: false \}/m);
-  assert.ok(job.indexOf('    if:') < job.indexOf('    concurrency:'), 'the if is read before the group');
-  // Nothing below the job runs for a red gate: the job is skipped as a whole, so the group is never asked for.
   assert.doesNotMatch(job, /continue-on-error/);
+});
+
+test('three merges in a row: each push is released as soon as it runs, and the newest holds the older ones', async () => {
+  const { githubMerged } = await import('../scripts/release-scope.mjs');
+  const r = repo();
+  try {
+    r.commit('src/a.mjs');
+    r.git('tag', 'v0.1.0');
+    const m1 = r.commit('src/one.mjs'), m2 = r.commit('src/two.mjs'), m3 = r.commit('src/three.mjs');
+    const merged = { [m1]: 'success', [m2]: 'success', [m3]: 'success' }; // no gate run of main has ended
+    assert.equal(r.run('push', m1, merged).sha, m1, 'the first merge is released at once');
+    assert.equal(r.run('push', m3, merged).sha, m3, 'the newest holds the two before it');
+    r.git('tag', 'v0.2.0', m3);
+    assert.equal(r.run('push', m2, merged).sha, null, 'a replaced older run finds the newest release and stops');
+    assert.equal(r.run('push', m3, {}).sha, null);
+    assert.match(r.run('push', m3, {}).reason, /no merged pull request/);
+  } finally { r.done(); }
+  const calls = [];
+  const read = githubMerged('o/r', (cmd, args) => { calls.push(args[1]); return args[1].includes('aaa') ? '1\n' : '0\n'; });
+  assert.equal(read('aaa'), 'success');
+  assert.equal(read('bbb'), null, 'a commit that no merged pull request holds is not released');
+  assert.deepEqual(calls, ['repos/o/r/commits/aaa/pulls', 'repos/o/r/commits/bbb/pulls']);
 });
 
 test('a gate that passed with its tests skipped is not released; a tested one is', async () => {
