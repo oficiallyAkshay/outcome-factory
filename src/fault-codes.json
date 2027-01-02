@@ -63,6 +63,9 @@
     "today-not-saved": { "place": "code", "checks": false, "engine": true },
     "engine-away": { "place": "code", "checks": false, "engine": true },
     "filing-refused": { "place": "code", "checks": false, "engine": true },
-    "made-up-drawing": { "place": "code", "checks": false, "engine": true }
+    "made-up-drawing": { "place": "code", "checks": false, "engine": true },
+    "send-back":     { "place": "none", "checks": false, "engine": true },
+    "retry":         { "place": "none", "checks": false, "engine": true },
+    "redo":          { "place": "none", "checks": false, "engine": true }
   }
 }

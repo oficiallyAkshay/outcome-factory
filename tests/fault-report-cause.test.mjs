@@ -104,6 +104,6 @@ test('the allowlist refuses an engine_fault or app_fault with a field or a word 
 
 test('the cause words are the codes of the fault list plus the send-back words, and the app lists hold the same words', () => {
   const f = ALLOWLIST.events.engine_fault.fields, a = ALLOWLIST.events.app_fault.fields;
-  assert.deepEqual(f.cause.values, [...codes, 'send-back', 'retry', 'redo']);
+  assert.deepEqual(f.cause.values, codes);
   for (const k of ['cause', 'origin', 'error_name', 'error_code']) assert.deepEqual(a[k].values, f[k].values, k);
 });
