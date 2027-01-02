@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { auditPosthog } from '../src/end-checks.mjs';
+import { owed, titleOf } from '../src/posthog-audit.mjs';
 import { givenText, keepPosthog, reportsNow, recordsAll, auditReads, rootTickets, stayedGone, FIRST_FROM, LATE, NO_READ } from '../src/posthog-record.mjs';
 import { COUNTED_REPOS as COUNTED_FOR_OWNER } from '../src/posthog-record.mjs';
 const O = COUNTED_FOR_OWNER[0].split('/')[0]; // the owner's name on GitHub
@@ -142,4 +143,38 @@ test('a done audit of each counted repository that gives no posthog object still
     assert.equal(kept.body.gap, NO_READ, `${github} keeps a record that says the audit gave no read`);
   }
   assert.equal(reportsNow(db), 0, 'faults --reports no longer reads no record yet');
+});
+
+test('a done audit keeps its record under the GitHub name of its ticket repository, whether the agent gave the board key, the GitHub name or no repo', async () => {
+  const repoInfo = { 'outcome-factory-engine': { github: ENGINE }, 'outcome-factory-app': { github: MAC } };
+  const cases = [['outcome-factory-engine', ENGINE], ['outcome-factory-app', MAC]];
+  for (const how of ['key', 'github', 'none']) {
+    const db = open(':memory:');
+    for (const [key, github] of cases) {
+      const id = `AUD-${how}-${key}`;
+      db.upsertTicket({ id, source: 's', job: 'audit', intent: 'open', title: titleOf(key), repo: key });
+      const given = { ...rec(github, 0, 1), repo: how === 'key' ? key : github };
+      if (how === 'none') delete given.repo;
+      const c = { step: { kind: 'agent' }, out: { status: 'done', posthog: given }, runbook: { id: 'audit' }, db, ticket: { id }, adapters: {}, rules: { repoInfo }, outputs: {}, run: `${id}#1`, at: 1, refuse: () => false };
+      const res = await auditPosthog(c);
+      if (how === 'none') { assert.notDeepEqual(res, { go: true }, 'a posthog object without a repo is sent back'); continue; }
+      assert.deepEqual(res, { go: true });
+      assert.equal(recordsAll(db).find(r => r.ticket === id).body.repo, github, `${key} given as ${how} is stored under the GitHub name`);
+    }
+    if (how !== 'none') {
+      assert.equal(auditReads(db), 1, `auditReads reads the records given as ${how}`);
+      assert.deepEqual(owed(db, repoInfo, Date.parse(day(2))), [], `nothing is owed after records given as ${how}`);
+    }
+  }
+});
+
+test('a posthog repo that names another repository than the ticket repository is sent back', async () => {
+  const repoInfo = { 'outcome-factory-engine': { github: ENGINE }, 'outcome-factory-app': { github: MAC } };
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'AUD-x', source: 's', job: 'audit', intent: 'open', title: 'Audit', repo: 'outcome-factory-engine' });
+  const c = { step: { kind: 'agent' }, out: { status: 'done', posthog: rec(MAC, 0, 1) }, runbook: { id: 'audit' }, db, ticket: { id: 'AUD-x' }, adapters: {}, rules: { repoInfo }, outputs: {}, run: 'AUD-x#1', at: 1, refuse: () => true };
+  const res = await auditPosthog(c);
+  assert.ok(res.back, 'sent back');
+  assert.match(res.back.text, /repo/);
+  assert.equal(recordsAll(db).length, 0);
 });

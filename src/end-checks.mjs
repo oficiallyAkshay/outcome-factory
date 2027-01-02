@@ -600,8 +600,14 @@ export async function auditPosthog(c) {
   const given = c.out.posthog, faults = given === undefined ? [] : posthogFaults(given);
   if (faults.length) return back(`audit-posthog:${c.at}`, POSTHOG_BACK(faults), { otherwise: fatal(`the audit posthog object lacks: ${faults.join('; ')}`, { shape: true }) });
   // The board's repositories live in the rules, not the adapters: read from the adapters, the key of the ticket never matched a counted repository and no record was kept.
-  const repo = given?.repo ?? repoOfTicket(nowTicket(c), c.rules?.repoInfo ?? c.adapters?.repoInfo);
-  keepPosthog(c.db, { ticket: c.ticket.id, run: c.run, repo, posthog: given, now: new Date().toISOString() });
+  // The record is always stored under the GitHub name of the ticket's repository: the agent may give the board key or the GitHub name
+  // (both read as that repository); one that names another repository goes back once.
+  const info = c.rules?.repoInfo ?? c.adapters?.repoInfo, repo = repoOfTicket(nowTicket(c), info);
+  if (given !== undefined && repo && info?.[nowTicket(c)?.repo]?.github) {
+    const named = String(given.repo).trim(), gave = info?.[named]?.github ?? named;
+    if (gave.toLowerCase() !== repo.toLowerCase()) return back(`audit-posthog:${c.at}`, POSTHOG_BACK([`"repo" is ${named}, and this ticket audits ${repo}`]), { otherwise: fatal(`the audit posthog repo ${named} is not the ticket repository ${repo}`, { shape: true }) });
+  }
+  keepPosthog(c.db, { ticket: c.ticket.id, run: c.run, repo, posthog: given === undefined ? undefined : { ...given, repo: info?.[nowTicket(c)?.repo]?.github ? repo : given.repo }, now: new Date().toISOString() });
   return GO;
 }
 
