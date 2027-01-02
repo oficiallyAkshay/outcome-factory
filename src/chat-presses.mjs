@@ -114,7 +114,7 @@ const CASES = [['planted press from the Needs page', p => p.planted && p.place =
   ['planted press with the earlier messages held back 5 seconds', p => p.planted && p.held]];
 // A real press from the Mac app is no case: the planted presses run on their own, and no owner's press is needed for the number to move.
 
-// { count, why }: the newest presses in a row that ended within 2 seconds with a working field. A bad press resets it to 0, a slow press
+// { count, why }: the newest presses in a row that ended within 2 seconds with a working field. A bad planted press resets it to 0 (a real press from the app never does), a slow press
 // adds nothing (a planted press that holds the messages back has 5 more seconds). 0 until the good presses hold every case of CASES. `why` has one line for each missing case and each bad press.
 export function chatOpens(db, now = db.now()) {
   const presses = readPresses(db);
@@ -125,6 +125,9 @@ export function chatOpens(db, now = db.now()) {
   const record = p => `press ${p.id} at ${new Date(p.at).toISOString()} on ${p.ticket} from ${p.place}${p.planted ? ' (planted)' : ''}${pageOf(p)}`;
   for (const p of presses) {
     const [verdict, reason, rule] = judgePress(p, now);
+    // A real press (an owner's press from the app) is no part of the count: the planted presses run on their own and the number is theirs alone.
+    // A real press that went bad is one line of its own and resets nothing, else one stray press from the app holds the count at 0.
+    if (!p.planted) { if (verdict === 'bad') why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}: a real press that adds nothing to the count: ${reason}${pageOf(p)}`); continue; }
     // The newest press that did not count, whatever the cause: a reset, a slow press, a press with no end yet, or one left early.
     newest = verdict === 'good' ? null : { rule, record: `${record(p)}${reason ? `: ${reason}` : ''}` };
     if (verdict === 'slow') slow = { p, reason }; else if (verdict === 'good') slow = null;
