@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { trialGuard, STOPPED_REST_MS } from '../src/trial.mjs';
 import { retryStopped } from '../src/front-watch.mjs';
-import { readerTrialAtStart } from '../src/trial-reader.mjs';
+import { readerTrialAtStart, runReaderTrial } from '../src/trial-reader.mjs';
 
 const rig = () => { const dir = mkdtempSync(join(tmpdir(), 'of-crash-')); let t = 10_000_000; const g = trialGuard({ file: join(dir, 'trial.json'), root: dir, now: () => t }); return { dir, g, tick: n => { t += n; } }; };
 
@@ -31,7 +31,7 @@ test('a retry whose process is killed again is recorded and rests, so it does no
     g.register(); g.record('reader', { checks: 0, mismatches: 0, stopped: 'first' });
     tick(STOPPED_REST_MS + 1000);
     let runs = 0;
-    const crash = async () => { runs++; throw new Error('killed'); };
+    const crash = () => { runs++; return runReaderTrial({ guard: g, dbFile: join(dir, 'work.db'), isolate: true, switchOn: false, replayChild: async () => { throw new Error('the reader trial process ended with code null and no answer'); } }); };
     assert.equal(await retryStopped({ guard: g, trials: { reader: crash } }), null);
     assert.equal(g.rests('reader'), true);
     assert.equal(await retryStopped({ guard: g, trials: { reader: crash } }), null);

@@ -239,6 +239,8 @@ export async function runReaderTrial({ guard, dbFile, isolate = false, now = Dat
   } catch (err) {
     // A trial that ran too long was stopped, no verdict on the change: it rests the short stopped rest, never a day.
     if (err?.timedOut) { const record = guard.record('reader', { checks: 0, mismatches: 0, stopped: err.message, runMs: now() - startedAt }); throw Object.assign(err, { record }); }
+    // A process that ended with no answer (killed, gone) is no verdict either: it is recorded as stopped and rests the short stopped rest, so the retry that watches for stops picks it up.
+    if (!err?.record && !isLock(err)) { const record = guard.record('reader', { checks: 0, mismatches: 0, stopped: String(err?.message ?? err).slice(0, 200), runMs: now() - startedAt }); throw Object.assign(err, { record }); }
     throw err;
   } finally { unlock(); }
   if (state.stopped) { // a stopped trial is no pass
