@@ -44,3 +44,19 @@ export async function fileAudits(ctx) {
   }
   return made;
 }
+
+// `faults --reports --list`: for each counted repository with no record, the open audit ticket that should make one and why it does not
+// run (a blocker, or its stage), so a count held at "no record yet" names what holds it. Reads the board only.
+export function auditHolds(db, repoInfo) {
+  const lines = [];
+  for (const { key, github } of countedKeys(repoInfo)) {
+    if (recordsOfRepo(db, github).length) continue;
+    const open = db.tickets().filter(t => t.title === titleOf(key) && !ended(t));
+    if (!open.length) { lines.push(`audit: ${github} has no record and no open audit`); continue; }
+    for (const t of open) {
+      const held = (t.blockers ?? []).filter(id => { const b = db.ticket(id); return b && !ended(b); });
+      lines.push(`audit: ${github} has no record; ${t.id} is ${t.stage ?? 'open'}${held.length ? `, held by ${held.join(', ')}` : ''}`);
+    }
+  }
+  return lines;
+}
