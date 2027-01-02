@@ -195,7 +195,8 @@ export function realFaults({ dir, screens = [], brief = {}, draw = {}, tracked =
     for (const { ref, base } of rasterRefs(html, pageDir, csss)) {
       const data = DATA_RASTER.test(ref);
       if (held.has(data ? ref : trail(bare(ref))) || (data && saved?.includes(ref))) continue;
-      const buf = data ? dataBytes(ref) : bytes(join(base, bare(ref)));
+      // A path that does not resolve beside the page (a root path, or one with too many ../) is read from the repository root.
+      const buf = data ? dataBytes(ref) : (bytes(join(base, bare(ref))) ?? bytes(join(dir, trail(bare(ref)))));
       if ((data && (!buf || buf.length <= 1024)) || (buf && proven(buf))) continue;
       const label = data ? `${ref.slice(0, ref.indexOf(',') + 1)}… (${buf.length} bytes)` : trail(bare(ref));
       if (seen.has(label)) continue;

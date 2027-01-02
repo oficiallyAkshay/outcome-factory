@@ -276,3 +276,17 @@ test('a redesign may drop the structure of the saved page, but not the app\'s ow
   draw(d, 'main', `<style>:root{--mine:#fff}</style>${body}`);
   assert.match(faults(true)[0], /^the page is not in the app's own style: it keeps 0% of the style tokens/);
 });
+
+test('b. a picture named by its path from the repository root is read from the repository, and a tracked one has a source', () => {
+  const d = dir0();
+  put(d, 'web/art/shot.webp', big(40));
+  const tracked = b => b.equals(big(40));
+  for (const ref of ['/web/art/shot.webp', '../../../web/art/shot.webp', 'web/art/shot.webp']) {
+    draw(d, 'main', `<body><img src="${ref}"></body>`);
+    assert.deepEqual(realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: {}, tracked }), [], ref);
+  }
+  draw(d, 'main', '<body><img src="/web/art/shot.webp"></body>');
+  const f = realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: {}, tracked: () => false });
+  assert.equal(f.length, 1);
+  assert.match(f[0].text, /^web\/art\/shot\.webp has no source/);
+});
