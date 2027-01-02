@@ -413,3 +413,19 @@ test('base-guard: a star entry of directPaths covers the inbox of a project the 
   assert.equal(res.state, 'done');
   assert.equal(db.entries('T-1', 'question').length, 0, 'no question to the owner');
 });
+
+// Replay of the base-moved fault of a build/make step: the setting listed the inbox of each known project, and a timed job's first
+// commit for a project added later lay under its inbox. The run ends with no fault and no question to the owner.
+test('base-guard: listed inboxes of several projects cover the inbox of a project added later', async () => {
+  const listed = ['one', 'two', 'three'].map(n => `projects/${n}/inbox`);
+  const mk = file => github({ repo: 'o/r', base: 'main', directPaths: listed, run: async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'j1' }] });
+    if (/\/commits\/j1$/.test(line)) return JSON.stringify({ files: [{ filename: file }] });
+    return '[]';
+  } });
+  assert.deepEqual(await mk('projects/later/inbox/mac/last.md').strayOnBase('a', 'b'), []);
+  assert.deepEqual(await mk('projects/later/notes/last.md').strayOnBase('a', 'b'), ['j1']);
+  assert.deepEqual(await mk('other/later/inbox/last.md').strayOnBase('a', 'b'), ['j1']);
+});
