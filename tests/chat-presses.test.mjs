@@ -38,15 +38,15 @@ test('each press stores one start record and one end record', () => {
 test('19 good presses print 19, once each missing case has a good press', () => {
   const db = board();
   cases(db);
-  for (let i = 0; i < 16; i++) press(db, NOW - 5000 + i * 100, 500);
+  for (let i = 0; i < 16; i++) press(db, NOW - 5000 + i * 100, 500, { ticket: PLANTED_OPEN });
   assert.equal(chatOpens(db, NOW).count, 19);
 });
 
 test('a press with no field resets to 0', () => {
   const db = board(); cases(db);
-  press(db, NOW - 5000, 100, {}, 'failed');
+  press(db, NOW - 5000, 100, { ticket: PLANTED_OPEN }, 'failed');
   assert.equal(chatOpens(db, NOW).count, 0);
-  press(db, NOW - 4000, 100);
+  press(db, NOW - 4000, 100, { ticket: PLANTED_OPEN });
   assert.equal(chatOpens(db, NOW).count, 1);
 });
 
@@ -58,7 +58,7 @@ test('the closed note on an open question resets, on a closed question it adds n
   assert.equal(r.count, 0);
   assert.ok(r.why.some(l => /closed note showed on an open question/.test(l)));
   const db2 = board(); cases(db2);
-  press(db2, NOW - 5000, 100, { ticket: 'A-1' }, 'ready');
+  press(db2, NOW - 5000, 100, { ticket: PLANTED_OPEN }, 'ready');
   const id = pressStart(db2, { ticket: 'A-1', place: 'needs' }, NOW - 4000).id; // a ticket with no open question
   pressEnd(db2, id, { outcome: 'closed' }, NOW - 3900);
   assert.equal(chatOpens(db2, NOW).count, 4);
@@ -66,10 +66,10 @@ test('the closed note on an open question resets, on a closed question it adds n
 
 test('a start with no end after 10 seconds resets; one under 10 seconds waits', () => {
   const db = board(); cases(db);
-  press(db, NOW - 20_000, null);
+  press(db, NOW - 20_000, null, { ticket: PLANTED_OPEN });
   assert.equal(chatOpens(db, NOW).count, 0);
   const db2 = board(); cases(db2);
-  press(db2, NOW - 3000, null);
+  press(db2, NOW - 3000, null, { ticket: PLANTED_OPEN });
   assert.equal(chatOpens(db2, NOW).count, 3);
 });
 
@@ -338,4 +338,32 @@ test('a planted press on a pinned page whose field shows in 300 ms is counted th
   const r = chatOpens(db, t);
   assert.ok(r.count > 0, r.why.join('\n'));
   assert.equal(r.last, null); assert.equal(r.newest, null);
+});
+
+// A real press from the app (an owner's press) that failed or never ended is no planted press: it resets nothing and adds nothing.
+test('a real press that failed, or never ended, does not reset the count of planted presses and is listed apart', () => {
+  const db = board(); cases(db);
+  press(db, NOW - 30_000, 100, {}, 'failed'); press(db, NOW - 20_000, null, { place: 'mac' });
+  const r = chatOpens(db, NOW);
+  assert.equal(r.count, 3); assert.equal(r.last, null); assert.equal(r.newest, null);
+  assert.equal(r.why.filter(l => /a real press that adds nothing to the count/.test(l)).length, 2, r.why.join('\n'));
+});
+
+test('a planted press on a pinned page with a working field in 2 seconds is counted and resets nothing', () => {
+  const db = board();
+  const page = { source: 'pinned', commit: 'abc123', branch: 'main', behind: false };
+  const one = (t, o) => { const { id } = pressStart(db, { ticket: PLANTED_OPEN, page, ...o }, t); pressEnd(db, id, { outcome: 'ready' }, t + 2000); };
+  one(NOW - 60_000, { place: 'needs' }); one(NOW - 50_000, { place: 'graph' }); one(NOW - 40_000, { place: 'graph', held: true });
+  press(db, NOW - 30_000, null, {}, 'ready'); // a real press that never ended, just before
+  const r = chatOpens(db, NOW);
+  assert.equal(r.count, 3); assert.equal(r.last, null); assert.equal(r.newest, null);
+});
+
+test('--why prints the reset rule by name for the newest planted press that was not counted', () => {
+  const db = board(); cases(db);
+  press(db, NOW - 5000, 100, { ticket: PLANTED_OPEN }, 'failed');
+  press(db, NOW - 4000, 100, {}, 'ready'); // a real press after it
+  const r = chatOpens(db, NOW);
+  assert.ok(r.why[0].startsWith('newest press that did not count: a press with no working field: press '), r.why[0]);
+  assert.ok(r.why.some(l => l.startsWith('last reset: a press with no working field: press ')));
 });
