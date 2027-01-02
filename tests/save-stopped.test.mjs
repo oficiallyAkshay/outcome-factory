@@ -149,7 +149,7 @@ test('a failed copy and a failed commit keep the worktree and write no entry; th
   db.startRun({ id: 'R-1', ticket: 'T-1', job: 'review', lane: 'x' });
   db.moveRun('R-1', ['running'], 'cancelled', { reason: 'withdrawn', by: 'order' });
   await ctl.tick(); await ctl.settle(); // the commit fails
-  assert.equal(existsSync(path), true); assert.equal(savedEntries(db).length, 0); assert.ok(db.alarms().some(a => a.key === 'saved:R-1'));
+  assert.equal(existsSync(path), true); assert.equal(savedEntries(db).length, 0); assert.equal(db.alarms().some(a => a.key === 'saved:R-1'), false, 'a first failure raises no alarm');
   failCommit = false; later += 60_000; // the wait after the first failed try
   await ctl.tick(); await ctl.settle(); // the copy fails
   assert.equal(existsSync(path), true); assert.equal(savedEntries(db).length, 0);
