@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { trialGuard } from '../src/trial.mjs';
-import { runReaderTrial } from '../src/trial-reader.mjs';
+import { readerTrialAtStart, runReaderTrial } from '../src/trial-reader.mjs';
 
 const run = async o => {
   const dir = mkdtempSync(join(tmpdir(), 'of-budget-'));
@@ -27,4 +27,16 @@ test('a replay past its time budget ends at the least number of changes and pass
 test('a replay inside its time budget makes every change', async () => {
   const record = await run({ replay: 6, minChecks: 2 });
   assert.equal(record.checks, 6);
+});
+
+test('a first start switches the reader on with no trial; a difference turns it off and then the trial decides', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-trust-'));
+  try {
+    const guard = trialGuard({ file: join(dir, 'trial.json'), root: dir });
+    assert.equal(await readerTrialAtStart({ guard, run: () => { throw new Error('no trial at a first start'); } }), 'new');
+    assert.equal(guard.entry('reader').record.trusted, true);
+    guard.differ('reader', 'held 1 full 2');
+    assert.equal(guard.trust('reader'), false);
+    assert.equal(guard.active('reader'), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

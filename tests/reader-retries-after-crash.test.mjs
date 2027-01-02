@@ -14,6 +14,7 @@ test('a trial process that ended with no answer is tried again after the short r
   const { dir, g, tick } = rig();
   try {
     const crash = async () => { throw new Error('the reader trial process ended with code null and no answer'); };
+    g.differ('reader');
     await readerTrialAtStart({ guard: g, run: crash });
     assert.equal(g.entry('reader').record.result, 'failed');
     assert.match(g.entry('reader').record.stopped, /no answer/);

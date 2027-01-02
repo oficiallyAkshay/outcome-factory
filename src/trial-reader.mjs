@@ -261,14 +261,15 @@ export async function runReaderTrial({ guard, dbFile, isolate = false, now = Dat
   return { record, on };
 }
 
-// At each engine start: the reader has no record yet (a first start, or none that passed) -> its trial runs on a copy of the board, one
-// at a time and at low priority, and on a pass switches the change on (the front process takes the port at the next start). A failed
+// At each engine start: the reader is on, with no trial (`trust`). Only a reader that a difference turned off, or that a trial found a
+// difference in, runs its trial on a copy of the board, one at a time and at low priority, and comes back on a pass. A failed
 // record stays a day before the next try; a trial that throws leaves a failed record naming the cause. An owner's off is kept. Never throws.
 export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Date.now, alarm = () => {}, clearAlarm = () => {}, ...o }) {
   try {
     guard.register();
     const e = guard.entry('reader');
     if (e.override === 'off') return 'old';
+    if (guard.trust('reader')) { clearAlarm('trial:reader:off'); return 'new'; }
     // A passed record that is still valid switches the reader on by itself, unless its last live reading was a difference.
     if (guard.valid('reader') && e.readings.at(-1)?.ok !== false && !(e.differedAt > e.record.at)) { if (!guard.active('reader')) guard.turnOn('reader'); return 'new'; }
     if (!guard.valid('reader') && e.record && guard.rests('reader')) return 'old';

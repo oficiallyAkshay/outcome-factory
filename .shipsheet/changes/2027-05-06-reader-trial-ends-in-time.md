@@ -1,4 +1,4 @@
 ---
 kind: fix
 ---
-On a big board the reader's trial took hours, and an update restarted the engine before it ended, so the reader stayed off. The replay now ends after about 10 minutes of work, once it has made at least 100 changes; a small board still makes all 5,000.
+The reader is on from the first start, with no trial before it: the live comparison with a full read still switches it off on a difference. The trial runs only to bring it back after one, and now ends after about 10 minutes of work (at least 100 changes), so it can finish between two restarts on a big board.

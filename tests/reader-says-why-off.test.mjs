@@ -44,6 +44,8 @@ test('a start whose trial leaves the reader off raises an alarm with the reason,
   const { guard, tick, done } = mk();
   const raised = [], cleared = [];
   try {
+    guard.differ('reader');
+    tick(1);
     const r = await readerTrialAtStart({ guard, alarm: a => raised.push(a), clearAlarm: k => cleared.push(k), run: async () => { throw new Error('no room on the disk'); } });
     assert.equal(r, 'old');
     assert.equal(raised.length, 1);

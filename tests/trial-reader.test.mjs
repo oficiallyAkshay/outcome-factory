@@ -155,14 +155,17 @@ test('an answer that never arrives gives a bad reading, and a sample of an uncha
   assert.equal(r.ok, false); assert.ok(r.behindMs > 2000);
 });
 
-test('a start with no record runs the reader trial, switches it on and keeps a reading; a trial that throws leaves a failed record with its cause', async () => {
+test('a start after a difference runs the reader trial, switches it on and keeps a reading; a trial that throws leaves a failed record with its cause', async () => {
   const { dir, db, g } = setup();
   try {
+    g.differ('reader');
+    await new Promise(ok => setTimeout(ok, 5));
     assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, replay: 12, ...quick }), 'new');
     assert.equal(g.entry('reader').on, true); assert.equal(g.entry('reader').record.result, 'passed'); assert.ok(g.entry('reader').readings.length >= 1);
     assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: () => { throw new Error('no second trial'); } }), 'new'); // valid: not run again
     const o = setup();
     try {
+      o.g.differ('reader');
       assert.equal(await readerTrialAtStart({ guard: o.g, dbFile: o.db, run: () => { throw new Error('database is locked'); } }), 'old');
       const e = o.g.entry('reader');
       assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.record.lock, true); assert.equal(e.readings.at(-1)?.ok !== false, true, 'a lock is no bad reading');

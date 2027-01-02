@@ -120,6 +120,13 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       });
       return record;
     },
+    // On with no trial: a change that no trial found a difference in (none ran, or one ended with no verdict). The live readings watch it.
+    trust(c) {
+      const e = peek(c), r = e.record;
+      if (e.override === 'off' || e.differedAt || r?.mismatches || r?.result === 'passed') return false;
+      edit(c, x => { x.record = { version: versionOf(known(c), root, own), checks: 0, mismatches: 0, result: 'passed', trusted: true, at: now() }; x.on = true; });
+      return true;
+    },
     // On only with a valid passed record; never against an owner's off.
     turnOn(c) {
       if (!valid(c)) throw new Error(`${c} stays off: no valid passed trial record`);

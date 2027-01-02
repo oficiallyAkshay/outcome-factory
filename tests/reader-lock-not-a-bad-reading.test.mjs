@@ -42,6 +42,7 @@ test('a real failure of a replay step is still a mismatch', async () => {
 test('a trial that a lock stopped at the start writes no bad reading and leaves a lock record', async () => {
   const { dir, db, g } = setup();
   try {
+    g.differ('reader');
     assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: LOCK }), 'old');
     const e = g.entry('reader');
     assert.equal(e.record.lock, true); assert.equal(e.readings.length, 0);
