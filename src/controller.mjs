@@ -519,13 +519,22 @@ export function createController(db0, cfg) {
   // guards above do not name, each one found after it raised the alarm again). It is recorded once as not whole, the commits stay in the kept
   // folder, and nothing retries it or raises the alarm. A cause that passes (a network fault, a rate limit, a timeout) is never settled so.
   const SAVE_SAME = 3, PASSING = /timed out|timeout|could not resolve|connection|unable to access.*(?:5\d\d|resolve|connect)|rate limit|ETIMEDOUT|ECONN|EAI_AGAIN|temporar|unavailable|limit/i;
+  // The alarm is raised at the third failure in a row of one run's save, never at the first or second: a save that fails once or twice and
+  // then works raised the alarm and cleared it, each pair a recovery, and three such runs in a day filed the recurring-alarm ticket.
+  // A whole save (saveWhole) starts the count again.
+  function saveAlarm(r, text) {
+    const n = (Number(db.kv(`saveTries:${r.id}`)) || 0) + 1;
+    db.kv(`saveTries:${r.id}`, String(n));
+    if (n >= SAVE_SAME) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text });
+  }
+  const saveWhole = r => { db.kvDelete(`saveTries:${r.id}`); db.clearAlarm(`saved:${r.id}`); };
   function settleRepeat(r, e) {
     if (!e?.saved || e.late || PASSING.test(String(e.message ?? e))) { db.kvDelete(`saveFail:${r.id}`); return false; }
     const sig = String(e.message ?? e), was = (() => { try { return db.kvJson(`saveFail:${r.id}`); } catch { return null; } })(), n = was?.sig === sig ? was.n + 1 : 1;
     db.kvJson(`saveFail:${r.id}`, { sig, n });
     if (n < SAVE_SAME) return false;
     try { recordSaved(r, { ...e.saved, record: true, refused: 'repeated' }); } catch { return false; }
-    db.kvDelete(`saveFail:${r.id}`); db.clearAlarm(`saved:${r.id}`); saveLater.delete(r.id); sweepLater.delete(r.id); unswept.delete(r.id);
+    db.kvDelete(`saveFail:${r.id}`); saveWhole(r); saveLater.delete(r.id); sweepLater.delete(r.id); unswept.delete(r.id);
     log(`${r.id} save refused ${SAVE_SAME} times alike: recorded once as not whole`);
     return true;
   }
@@ -533,10 +542,10 @@ export function createController(db0, cfg) {
   const KEPT_WAIT = 3000, keptSaves = new Map(); // run -> its save in flight (a save asked for once, however many ticks wait for it)
   async function saveKept(r, cause) {
     if (!adapters.agent?.save) return;
-    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
+    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } })), cause); saveWhole(r); }
     catch (e) {
       // A save that outlasts the call limit (a folder of gigabytes) is no fault: the stop stays unsaved and saveAfterStops saves it again, with a back-off.
-      log(`${r.id} work not saved: ${e.message ?? e}`); if (!isPrPace(e) && !e?.late && !settleRepeat(r, e)) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
+      log(`${r.id} work not saved: ${e.message ?? e}`); if (!isPrPace(e) && !e?.late && !settleRepeat(r, e)) saveAlarm(r, `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}`); }
   }
 
   // Every stop of a run that is not live gets a whole save after it, whatever path wrote the stop (a step limit, a pause, a fix, a person,
@@ -573,12 +582,13 @@ export function createController(db0, cfg) {
         // An ended run with no earlier whole save: its finished:<run> result, else an empty whole save (recordSaved).
         if (live.has(id)) continue; // it went on while its work was saved: its next stop saves it
         recordSaved(r, ended && !prior ? null : fresh, c.body.reason);
-        db.clearAlarm(`saved:${id}`); // a save that raised the alarm (the sweep, an interrupted run's) is mended by this one
+        saveWhole(r); // a save that raised the alarm (the sweep, an interrupted run's) is mended by this one
         saveLater.delete(id);
       } catch (e) {
         const n = (saveLater.get(id)?.n ?? 0) + 1;
         saveLater.set(id, { n, at: db.now() + backoff(n, 10, 360) * 60_000 });
-        log(`${id} save after its stop failed: ${e.message ?? e}`); settleRepeat(r, e);
+        log(`${id} save after its stop failed: ${e.message ?? e}`);
+        if (!settleRepeat(r, e) && !isPrPace(e) && !e?.late) saveAlarm(r, `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}`);
       }
     }
   }
@@ -612,13 +622,13 @@ export function createController(db0, cfg) {
       if (Date.now() - t0 >= SWEEP_PASS_MS) { unswept.add(r.id); continue; }
       if (live.has(r.id)) { unswept.add(r.id); continue; } // a run cancelled inside its job is still live here: look again, never move swept_at past it
       if (db.now() < (sweepLater.get(r.id)?.at ?? 0)) { unswept.add(r.id); continue; }
-      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); sweepLater.delete(r.id); }
+      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); saveWhole(r); unswept.delete(r.id); sweepLater.delete(r.id); }
       catch (e) {
         const wait = Math.min(2 * (sweepLater.get(r.id)?.wait ?? SWEEP_AGAIN_MS / 2), SWEEP_AGAIN_MAX_MS);
         sweepLater.set(r.id, { wait, at: db.now() + wait });
         unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
         if (settleRepeat(r, e)) continue;
-        if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
+        if (e?.saved || /could not be saved/.test(String(e?.message))) saveAlarm(r, `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}`);
       }
     }
     keepUnswept();
