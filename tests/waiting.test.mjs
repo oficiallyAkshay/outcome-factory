@@ -57,6 +57,22 @@ test('a ticket that waits for the outcome is never named as what the outcome wai
   assert.deepEqual(own(db).map(r => r.what), ['Post the reads', '6 more published notes (4 of 10 so far)'], 'the open ticket of the line and what is still to come; never the later page');
 });
 
+test('a ticket the kept answer named goes on the next check once it waits for the outcome', () => {
+  const { db } = world();
+  const later = blockers => db.upsertTicket({ id: 'L', source: 's', job: 'review', intent: 'open', title: 'Later goal', body: '## Done when\n- It is live', blockers });
+  later([]);
+  db.upsertTicket({ id: 'L-1', source: 's', parent: 'L', outcome: 'L', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Later page' });
+  db.addCheckIns('G', 1, [{ unread: true, reason: 'the source could not be read: only 4 of 10 published notes have run yet', made: T0 }]);
+  const f = askWaits(db, db.ticket('G'));
+  saveModel(db, db.ticket('G'), { waitingOn: { 'G:1': { blocked: false, rows: [{ what: 'The later page', ticket: 'L-1' }] } } }, f);
+  keepWaits(db, 'G');
+  assert.ok(own(db).some(r => r.ticket === 'L-1'), 'it is named while it waits for nothing');
+  later(['G']);
+  keepWaits(db, 'G');
+  assert.equal(own(db).some(r => r.ticket === 'L-1'), false);
+  assert.ok(own(db).some(r => r.ticket === 'G-b'), 'the other rows stay');
+});
+
 test('the clock time comes from the declared schedule, never from the model', () => {
   assert.equal(nextRun({ at: ['09:30'], tz: 'UTC' }, T0), Date.UTC(2026, 11, 21, 9, 30), 'the next start after now');
   assert.equal(nextRun({ at: ['16:00', '09:30'], tz: 'UTC' }, T0), Date.UTC(2026, 11, 20, 16), 'the times are sorted');
