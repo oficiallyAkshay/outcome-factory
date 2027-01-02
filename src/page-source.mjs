@@ -77,7 +77,7 @@ export const holdsMainOf = (repo, kernel) => async commit => {
 // The app repository when none is set: the owner of this engine's own origin, with the app's name.
 export const defaultPageRepo = async () => {
   const url = await gitRead(fileURLToPath(new URL('..', import.meta.url)), ['remote', 'get-url', 'origin']);
-  const owner = /github\.com[:/]([^/]+)\//.exec(url ?? '')?.[1];
+  const owner = /[:/]([^/:]+)\/[^/]+$/.exec(url ?? '')?.[1];
   return owner ? `${owner}/outcome-factory-${'web'}` : null;
 };
 export const pagePick = (cfg, kernel, holdsMain = null) => async () => {
