@@ -118,7 +118,7 @@ const FIRST_TICKETS = 24, MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = SILENT_MS, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, readerOn = () => true, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = SILENT_MS, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const waiting = new Map(); // key -> callbacks of reads that wait for a newer ready answer
   const heldLists = new Map(), heldTickets = new Map(), savedBy = new Map(); // a read of one ticket, by its address; the change of the newest save passed on for each ticket or outcome
   let configSavedAt = 0; // when the newest save of the settings was answered
@@ -501,7 +501,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
 
   const pass = (req, res, { onAnswer } = {}) => {
     // A window read the engine answers with no other cause set says what kept the reader out of it, so a slow row never says only "engine".
-    if (req.method === 'GET' && req.readTrace && !req.readTrace.off && !req.readTrace.down && !req.readTrace.notOwner && !req.readTrace.never && !req.readTrace.fell) {
+    if (req.method === 'GET' && req.readTrace && !req.readTrace.down && !req.readTrace.notOwner && !req.readTrace.never && !req.readTrace.fell) {
       const p = new URL(req.url, 'http://x').pathname;
       if (!(READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || HELD_TICKET.test(p) || p === '/api/tickets')) req.readTrace.unrouted = true;
       else if (ticketReader && !slots.some(x => x.up)) req.readTrace.noThread = true;
@@ -617,7 +617,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           if (!gaveUp && !failedRead) {
             const ms = Date.now() - began, t = req.readTrace, split = t.answerMs === undefined ? {} : { answer: Math.min(ms, t.answerMs), front: Math.max(0, ms - t.answerMs) }; // the split: ms in the reader's answer, ms before and after it in the front
             if (ms > SLOW_READ_MS) {
-              const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.notOwner ? 'not-owner' : t.never ? 'reader-never-up' : t.fell ? 'reader-fell-back' : t.noThread ? 'reader-no-thread' : t.unrouted ? 'not-routed' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
+              const why = t.down ? 'reader-down' : t.notOwner ? 'not-owner' : t.never ? 'reader-never-up' : t.fell ? 'reader-fell-back' : t.noThread ? 'reader-no-thread' : t.unrouted ? 'not-routed' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
               if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why, ...split });
               slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
             } else if (by === 'engine' && FALLBACK_ROUTES.test(p) && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms, ok: true, what: readName(p), by: 'engine' }); // a fast read the engine answered is told too: the engine counts each by route and raises an alarm (src/window-times.mjs)
@@ -655,7 +655,6 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // it is on again. While the engine is away the kept answers still keep the window's page.
         // A window read route the engine answers with no try of the reader says why: a token the front does not take for the owner's, or no reader thread that ever came up.
         if (req.method === 'GET' && req.readTrace && (READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || HELD_TICKET.test(p) || p === '/api/tickets')) { if (!owner) req.readTrace.notOwner = true; else if (ticketReader && !slots.some(x => x.up || x.wasUp)) req.readTrace.never = true; }
-        if (req.method === 'GET' && owner && !readerOn() && !down()) { if (req.readTrace) req.readTrace.off = true; return pass(req, res); }
         const one = KEPT_TICKET.test(p);
         if (req.method === 'GET' && owner && !req.headers.origin && LOOPBACK_HOST.test(host) && !Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) {
           req.heldCopy = () => { const e = HELD_TICKET.test(p) ? heldTickets.get(req.url) : sumKept.get(req.url) ?? heldLists.get(req.url) ?? kept.get(req.url); return e?.body && !RUNNING_PREVIEW.test(e.body.toString()) ? e : null; };

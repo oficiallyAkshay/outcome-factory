@@ -12,7 +12,7 @@ test('the changes stream comes back at the next reading after a fault, and its a
   try {
     const guard = trialGuard({ file: join(dir, 'trial.json'), root: dir });
     guard.register();
-    for (const c of ['changes', 'reader']) { guard.record(c, { checks: 10, mismatches: 0 }); guard.turnOn(c); }
+    for (const c of ['changes']) { guard.record(c, { checks: 10, mismatches: 0 }); guard.turnOn(c); }
     assert.equal(guard.fault('changes', new Error('boom')), true);
     assert.equal(guard.active('changes'), false);
     keepReading({ guard, alarm() {}, clear: k => cleared.push(k), judged: () => false }, { ok: true, detail: 'none' });

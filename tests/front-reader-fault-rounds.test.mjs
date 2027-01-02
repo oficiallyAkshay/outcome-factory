@@ -24,7 +24,7 @@ test('50 rounds of a killed reader, a hung reader, a restarted engine and a kill
   let api = createApi(db, { token: TOKEN, lanes, slots: 2 }), wrapped;
   const serve = async () => { wrapped = createServer((req, res) => { api.emit('request', req, res); }); await new Promise(ok => wrapped.listen(socket, ok)); };
   await serve();
-  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readerOn: () => true, readMs: 800, log: () => {} });
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
   for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);

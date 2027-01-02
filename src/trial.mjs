@@ -13,20 +13,15 @@ import { createHash } from 'node:crypto';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 
-export const CHANGES = ['jobs', 'changes', 'reader', 'light-window', 'sleep'];
+export const CHANGES = ['jobs', 'changes', 'light-window', 'sleep'];
 import { DAY, MINUTE } from './time.mjs';
 export const DAY_MS = DAY;
 const BURST_MS = 10_000;
 const JOIN_MS = 5 * MINUTE;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.
-// The changes whose pass stays valid when an update changes their files: no trial runs at an update. The load test and the replay in
-// the gate, and the live samples, watch them after it. Their record keeps the version it was made at.
-export const STABLE = new Set(['reader']);
-// The changes whose every clean live reading counts (a sample is a real case, however close to the last): the proof counts them one by one.
-export const EACH = new Set(['reader']);
 
-export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], changes: ['src/held-rows.mjs'], reader: ['src/front.mjs', 'src/front-helper.mjs'], 'light-window': ['src/trial-window.mjs'], sleep: ['src/trial-window.mjs'] };
+export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], changes: ['src/held-rows.mjs'], 'light-window': ['src/trial-window.mjs'], sleep: ['src/trial-window.mjs'] };
 
 export function known(change) {
   if (!CHANGES.includes(change)) throw new Error(`unknown change "${change}"; the changes are ${CHANGES.join(', ')}`);
@@ -44,7 +39,6 @@ export function versionOf(change, root, own = OWN_FILES) {
 export const READERS = {
   jobs: m => ({ ok: m.leftOutServers === 0 && m.missingToolFailures === 0, detail: `${m.leftOutServers} job(s) lack the board's server, ${m.missingToolFailures} failed for a missing tool` }),
   changes: m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the held board and a full read` }),
-  reader: m => ({ ok: m.front === 1 && m.slowReads === 0 && m.bytes < 200 * 1024 * 1024 && (m.differences ?? 0) === 0 && (m.behindMs ?? 0) <= 2000, detail: `${m.front} front process(es), ${m.slowReads} read(s) over 500 ms, ${m.bytes} bytes, ${m.differences ?? 0} difference(s), ${m.behindMs ?? 0} ms behind` }),
   'light-window': m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the short list and a full read` }),
   sleep: m => ({ ok: m.differences === 0 && m.reads === 0, detail: `${m.reads} read(s) while hidden, ${m.differences} difference(s) after waking` }),
 };
@@ -98,7 +92,7 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     return v.version;
   };
 
-  const valid = c => { const r = peek(c).record; return !!r && r.result === 'passed' && (STABLE.has(c) || r.version === versionNow(c)); };
+  const valid = c => { const r = peek(c).record; return !!r && r.result === 'passed' && r.version === versionNow(c); };
   const guard = {
     valid,
     // Every change has its entry in the file, off, from the first start: a proof that reads one finds it even before its trial runs.
@@ -119,13 +113,6 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
         }
       });
       return record;
-    },
-    // On with no trial: a change that no trial found a difference in (none ran, or one ended with no verdict). The live readings watch it.
-    trust(c) {
-      const e = peek(c), r = e.record;
-      if (e.override === 'off' || e.differedAt || r?.mismatches || r?.result === 'passed') return false;
-      edit(c, x => { x.record = { version: versionOf(known(c), root, own), checks: 0, mismatches: 0, result: 'passed', trusted: true, at: now() }; x.on = true; });
-      return true;
     },
     // On only with a valid passed record; never against an owner's off.
     turnOn(c) {
@@ -222,8 +209,8 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       // its place, so a burst (a job's every start) does not fill the file; a counted row is never replaced. EACH changes keep every one.
       edit(c, e => {
         const t = now(), next = { ok: !!ok, detail, at: t }, rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1);
-        if (each && !EACH.has(c)) { e.readings = [...rs, next].reduce(joinRow, []); return; }
-        if (!each && !EACH.has(c) && ok && last?.ok && !last.n && t - last.at < BURST_MS) rs.pop();
+        if (each) { e.readings = [...rs, next].reduce(joinRow, []); return; }
+        if (!each && ok && last?.ok && !last.n && t - last.at < BURST_MS) rs.pop();
         e.readings = [...rs, next];
       });
     },

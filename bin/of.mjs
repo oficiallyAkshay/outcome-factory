@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync, mkd
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFile, execFileSync, spawn, fork } from 'node:child_process';
-import { watchFront, keepReading, reviveOff, retryLocked, retryDiffered, retryStopped } from '../src/front-watch.mjs';
+import { watchFront, keepReading, reviveOff, retryLocked } from '../src/front-watch.mjs';
 import { homedir, tmpdir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
@@ -127,7 +127,6 @@ import { reading, append as logMemory, mark as markMemory, readLog, logFile, win
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
-import { runReaderTrial, readerHoldBack, readerTrialAtStart } from '../src/trial-reader.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, LIVE_EVERY_MS, windowTrialAtStart } from '../src/trial-window.mjs';
 import { startQueue } from '../src/start-queue.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -572,7 +571,7 @@ const commands = {
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
     const pageServerStart = async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; };
     // The stream's whole-list comparison writes every ticket to JSON, so it runs once at the first change and then once an hour.
-    const api = createApi(b.db, { token, stream: { checkMs: HOUR }, pageServer: { start: pageServerStart}, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), readerState: () => readerGuard?.summary('reader'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), designApps: () => b.cfg.adapters.agent?.browser?.apps ?? null, githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, stream: { checkMs: HOUR }, pageServer: { start: pageServerStart}, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), designApps: () => b.cfg.adapters.agent?.browser?.apps ?? null, githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       light: (g => ({ on: () => g.active('light-window'), reading: r => g.reading('light-window', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), skip: e => g.skip('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
@@ -583,12 +582,13 @@ const commands = {
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     // The front process holds the port and passes on to the engine over a local socket. The engine never binds the port itself: a front
     // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
-    const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+    const trialState = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
-    setInterval(() => reviveOff({ guard: readerGuard, clear: k => b.db.clearAlarm(k) }), 5_000).unref(); // a change a fault switched off comes back by itself
+    b.db.clearAlarm('trial:reader:off'); // an older engine's alarm: the reader has no switch now
+    setInterval(() => reviveOff({ guard: trialState, clear: k => b.db.clearAlarm(k) }), 5_000).unref(); // a change a fault switched off comes back by itself
     let lockRetry = false; // a trial a lock failed runs again after its short rest, one at a time
-    setInterval(() => { if (lockRetry) return; lockRetry = true; (() => { const trials = { changes: () => changesTrialApart(resolve(o.config)), reader: () => runReaderTrial({ guard: readerGuard, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db), isolate: true, switchOn: false }).then(r => r.record) }; return retryLocked({ guard: readerGuard, clear: k => b.db.clearAlarm(k), trials }).then(c => c ?? retryDiffered({ guard: readerGuard, clear: k => b.db.clearAlarm(k), trials: { reader: trials.reader } })).then(c => c ?? retryStopped({ guard: readerGuard, clear: k => b.db.clearAlarm(k), trials: { reader: trials.reader } })).catch(() => {}).finally(() => { lockRetry = false; }); })(); }, 60_000).unref();
-    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k) };
+    setInterval(() => { if (lockRetry) return; lockRetry = true; (() => { const trials = { changes: () => changesTrialApart(resolve(o.config)) }; return retryLocked({ guard: trialState, clear: k => b.db.clearAlarm(k), trials }).catch(() => {}).finally(() => { lockRetry = false; }); })(); }, 60_000).unref();
+    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: trialState, alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k) };
     const socket = engineSocket(b.cfg.db);
     try { rmSync(socket, { force: true }); } catch {}
     let liveBase = null; // where the serving engine answers: the window trials take a reading there every 10 minutes while they are on
@@ -630,9 +630,6 @@ const commands = {
     // The light-window trial the same way: a start with no valid record for its files runs it on a copy and, on a pass, switches it on.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
-    // The reader, last: it is on with no trial; only one a difference turned off runs its trial on a copy, at low priority.
-    trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
-      return work.track('reader-trial', () => readerTrialAtStart({ guard: g, alarm: a => b.db.alarm(a), clearAlarm: k => b.db.clearAlarm(k), dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db), isolate: true }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
@@ -1077,15 +1074,6 @@ const commands = {
       try {
         const { record, on } = await runChangesTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes });
         console.log(o.json ? JSON.stringify(record) : `${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s)${on ? '; on' : ''}`);
-        process.exitCode = record.result === 'passed' ? 0 : 1;
-      } catch (e) { console.error(e.message); process.exit(1); }
-      return;
-    }
-    if (sub === 'run' && change === 'reader') {
-      const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
-      try {
-        const { record, on } = await runReaderTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes, holdBack: readerHoldBack(cfg.db), replay: undefined, isolate: true });
-        console.log(o.json ? JSON.stringify(record) : `${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s), peak ${record.peakRssBytes} bytes, ${record.runMs} ms${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }
       return;

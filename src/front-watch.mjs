@@ -76,37 +76,26 @@ export function watchFront({ start, alarm, clear = () => {}, log = () => {}, now
 // switches on ends its alarm. Gives the changes it switched on.
 export function reviveOff({ guard, clear = () => {} }) {
   const back = [];
-  for (const c of ['changes', 'reader']) {
+  for (const c of ['changes']) {
     try { if (guard.mayTurnOn?.(c)) { guard.turnOn(c); clear(`trial:${c}`); back.push(c); } else if (guard.active?.(c)) clear(`trial:${c}`); } catch { /* the next look tries again */ } // a change that is on has no fault to show: an alarm an older engine left ends
   }
   return back;
 }
 
-export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, judged = () => true, stateDir = null }, r) {
+export function keepReading({ guard = {}, alarm, clear = () => {}, log = () => {}, judged = () => true, stateDir = null }, r) {
   writeDifferences(stateDir, r); // every difference by route, ticket and field, judged or not
   // The changes stream a fault switched off (a lock in an older engine, or a fault long gone) comes back at the next reading, when its passed record is valid and no
   // difference from a full read stands against it: the window's reads need its moved rows, and nothing else ever switched it on again. Its alarm ends with it.
   try { if (guard.mayTurnOn?.('changes')) { guard.turnOn('changes'); clear('trial:changes'); } } catch { /* the next reading tries again */ }
   // Each difference is a line of the engine log (at most 100 a reading, the file holds the rest), not only the count.
   if (Array.isArray(r?.list)) for (const d of r.list.slice(0, 100)) log(`reader difference: ${d.route} ${d.ticket} ${d.field} held ${d.held} full ${d.full}`);
-  if (!judged()) {
-    guard.reading('reader', { ok: true, detail: `not judged: the stream carries no moved rows while changes is off (${r.detail})`, each: true });
-    // A reader a fault or a passing difference switched off still comes back while changes is off: that reading holds no difference to wait on, and the early return once left the engine answering every read.
-    try { if (guard.mayTurnOn?.('reader')) { guard.turnOn('reader'); clear('trial:reader'); } } catch { /* the timer tries again */ }
-    try { if (guard.settle?.('reader')) clear('trial:reader'); } catch { /* the next reading tries again */ }
-    return false;
-  }
-  guard.reading('reader', { ok: r.ok, detail: r.detail, each: true });
+  // While `changes` is off the held board of the sample cannot equal a full read, so the difference is no fault of the reader.
+  if (!judged()) return false;
   if (r.ok) {
     try { clear('trial:reader'); } catch { /* the next good reading clears it */ } // a good reading ends the alarm of a bad one
-    // A passed trial that is still valid switches the reader on by itself, with no hand step (a difference keeps it off until a newer trial passes).
-    try { if (guard.mayTurnOn?.('reader')) guard.turnOn('reader'); } catch { /* the next good reading tries again */ }
-    try { if (guard.settle?.('reader')) clear('trial:reader'); } catch { /* the next good reading tries again */ } // a difference no later reading repeats ends
     return false;
   }
-  // One difference switches the reader off at once: the window's reads go to the engine in full until a newer trial passes.
-  try { guard.differ?.('reader', r.detail); } catch { /* the file cannot be written: the front still drops its kept list */ }
-  alarm({ key: 'trial:reader', text: `the reader is off after a difference from a full read, and the engine answers the window's reads: ${r.detail}` });
+  alarm({ key: 'trial:reader', text: `the reader's held board differs from a full read: ${r.detail}` });
   return true;
 }
 
@@ -116,30 +105,6 @@ export async function retryLocked({ guard, trials, clear = () => {} }) {
   for (const [c, quick] of Object.entries(trials)) {
     const e = guard.entry(c);
     if (!guard.lockPending?.(c) || e.override === 'off' || guard.active(c) || guard.rests(c)) continue;
-    try { if (await guard.revive(c, quick) === 'new') { clear(`trial:${c}`); return c; } } catch { /* the next look tries again */ }
-  }
-  return null;
-}
-
-// A trial the memory limit stopped rests STOPPED_REST_MS, then runs again by itself; a pass switches the change on. A failed record with no such stop keeps its day.
-export async function retryStopped({ guard, trials, clear = () => {} }) {
-  for (const [c, quick] of Object.entries(trials)) {
-    const e = guard.entry(c);
-    if (!e.record?.stopped || e.record.result !== 'failed' || e.override === 'off' || guard.active(c) || guard.rests(c)) continue;
-    try { if (await guard.revive(c, quick) === 'new') { clear(`trial:${c}`); return c; } } catch { /* the next look tries again */ }
-  }
-  return null;
-}
-
-// A reader a live difference switched off stays off until a newer trial passes, and a trial ran only at a start: one difference left every window read with the engine for
-// hours (the window's slow reads at 4 or more jobs all said `reader-off`). The trial now runs again once the difference is DIFFER_REST_MS old and the last record is
-// at least TRIAL_GAP_MS old, so a difference that repeats never starts a trial in a loop. A pass is newer than the difference and switches the change on; a failure rests a day.
-export const DIFFER_REST_MS = 10 * 60_000, TRIAL_GAP_MS = 30 * 60_000;
-export async function retryDiffered({ guard, trials, clear = () => {}, now = Date.now }) {
-  for (const [c, quick] of Object.entries(trials)) {
-    const e = guard.entry(c);
-    if (!(e.differedAt > (e.record?.at ?? 0)) || e.override === 'off' || guard.active(c) || guard.rests(c)) continue;
-    if (now() - e.differedAt < DIFFER_REST_MS || now() - (e.record?.at ?? 0) < TRIAL_GAP_MS) continue;
     try { if (await guard.revive(c, quick) === 'new') { clear(`trial:${c}`); return c; } } catch { /* the next look tries again */ }
   }
   return null;
