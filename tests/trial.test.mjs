@@ -147,7 +147,7 @@ test('a version is the same from any root path that holds the same files', () =>
 });
 
 test('only the changes the engine uses have a switch', () => {
-  assert.deepEqual(CHANGES, ['jobs', 'changes', 'reader', 'light-window', 'sleep']);
+  assert.deepEqual(CHANGES, ['jobs', 'changes', 'light-window', 'sleep']);
   assert.deepEqual(Object.keys(READERS), CHANGES);
   assert.deepEqual(Object.keys(OWN_FILES), CHANGES);
 });
@@ -160,8 +160,6 @@ test('clean each readings join into a counted row; the rest of a burst share a p
   assert.equal(read('changes').length, 2);
   for (let i = 0; i < 3; i++) g.reading('jobs', { ok: true });
   assert.equal(read('jobs').length, 1);
-  for (let i = 0; i < 3; i++) g.reading('reader', { ok: true, each: true });
-  assert.equal(read('reader').length, 3, 'the proof counts the reader one by one');
   tick(DAY_MS - 1); g.reading('changes', { ok: true, each: true });
   tick(2); g.reading('changes', { ok: true, each: true });
   assert.deepEqual(read('changes').map(r => r.n), [2], 'the rows older than a day went, the newer joined');
@@ -179,11 +177,10 @@ test('1,000 clean each readings in 10 minutes make few rows that count them all,
 test('an old file of 50,000 rows folds at the next each reading of that change', () => {
   const { dir, g } = setup(), file = join(dir, 'trial.json');
   const old = Array.from({ length: 50_000 }, (_, i) => ({ ok: i !== 25_000, detail: 'x', at: 1_000_000 - 50_000 + i }));
-  writeFileSync(file, JSON.stringify({ changes: { on: false, record: null, override: null, readings: old }, reader: { on: false, record: null, override: null, readings: old.slice(0, 3) } }, null, 2));
+  writeFileSync(file, JSON.stringify({ changes: { on: false, record: null, override: null, readings: old } }, null, 2));
   g.reading('changes', { ok: true, detail: 'x', each: true });
   const s = JSON.parse(readFileSync(file, 'utf8'));
   assert.deepEqual(s.changes.readings.map(r => [r.ok, r.n ?? 1]), [[true, 25_000], [false, 1], [true, 25_000]]);
-  assert.equal(s.reader.readings.length, 3);
   assert.ok(readFileSync(file).length < 1000);
 });
 
@@ -266,29 +263,4 @@ test('a trial a database lock failed rests two minutes, not a day, and then swit
   await h.revive('changes', async () => ({ checks: 4, mismatches: 1 }));
   t += 600_000;
   assert.equal(h.rests('changes'), true);
-});
-
-test('a trial a database lock failed leaves a reader that is on and passed on, and a lock at once after a fault comes back within seconds', async () => {
-  const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
-  const { reviveOff } = await import('../src/front-watch.mjs');
-  let t = 1_000_000;
-  const g = trialGuard({ file: join(mkdtempSync(join(tmpdir(), 'lockon-')), 'trial.json'), now: () => t });
-  g.register();
-  g.record('reader', pass); g.turnOn('reader');
-  // a later trial (an update, a start) fails on a lock: the reader keeps answering, its passed record stands
-  g.record('reader', { checks: 0, mismatches: 0, lock: true, error: 'database is locked' });
-  assert.equal(g.active('reader'), true);
-  assert.equal(g.entry('reader').record.result, 'passed');
-  // a reader a lock switched off in an older engine (failed record with lock, off) is switched on again after the rest, and its alarm ends
-  const h = trialGuard({ file: join(mkdtempSync(join(tmpdir(), 'lockon-')), 'trial.json'), now: () => t });
-  h.register(); h.record('reader', pass); h.turnOn('reader'); h.turnOff('reader');
-  h.record('reader', { checks: 0, mismatches: 0, lock: true });
-  assert.equal(h.entry('reader').record.result, 'passed');
-  const cleared = [];
-  assert.deepEqual(reviveOff({ guard: h, clear: k => cleared.push(k) }), ['reader']);
-  assert.equal(h.active('reader'), true);
-  // an alarm left behind by a change that is on ends at the next look
-  const again = [];
-  reviveOff({ guard: h, clear: k => again.push(k) });
-  assert.ok(again.includes('trial:reader'));
 });

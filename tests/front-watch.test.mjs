@@ -47,22 +47,13 @@ test('deaths a minute apart are not counted together, and an ending engine start
   assert.equal(n, 4);
 });
 
-test('one bad reading raises one alarm and switches the reader off; a clean one later does not switch it back', async () => {
-  const kept = [], alarms = [], calls = [];
-  const guard = { reading: (c, r) => kept.push({ c, ...r }), differ: c => calls.push(['differ', c]), mayTurnOn: () => false, turnOn: c => calls.push(['on', c]) };
-  assert.equal(keepReading({ guard, alarm: a => alarms.push(a) }, { ok: false, detail: '1 difference(s)' }), true);
+test('one bad reading raises one alarm; a clean one ends it', () => {
+  const alarms = [], cleared = [];
+  assert.equal(keepReading({ alarm: a => alarms.push(a) }, { ok: false, detail: '1 difference(s)' }), true);
   assert.equal(alarms.length, 1);
   assert.equal(alarms[0].key, 'trial:reader');
-  assert.equal(keepReading({ guard, alarm: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' }), false);
-  assert.deepEqual(calls, [['differ', 'reader']]);
-  assert.ok(kept.every(k => k.c === 'reader' && k.each));
-});
-
-test('a clean reading switches on a reader that a passed trial left off', () => {
-  const calls = [];
-  const guard = { reading: () => {}, mayTurnOn: c => c === 'reader', turnOn: c => calls.push(c) };
-  keepReading({ guard, alarm: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' });
-  assert.deepEqual(calls, ['reader']);
+  assert.equal(keepReading({ alarm: () => assert.fail('clean'), clear: k => cleared.push(k) }, { ok: true, detail: '0 difference(s)' }), false);
+  assert.deepEqual(cleared, ['trial:reader']);
 });
 
 test('a first start that fails ends the engine at once, and a later one is tried again', async () => {
@@ -76,30 +67,5 @@ test('a first start that fails ends the engine at once, and a later one is tried
 });
 
 test('a difference is no fault of the reader while the stream does not carry each moved row', () => {
-  const kept = [], offs = [];
-  const guard = { reading: (c, r) => kept.push({ c, ...r }), differ: c => offs.push(c) };
-  const r = keepReading({ guard, alarm: () => assert.fail('no alarm'), judged: () => false }, { ok: false, detail: '41 difference(s)' });
-  assert.equal(r, false);
-  assert.deepEqual(offs, []);
-  assert.equal(kept.length, 1);
-  assert.equal(kept[0].ok, true);
-  assert.match(kept[0].detail, /not judged/);
-});
-
-import { trialGuard as guardFor } from '../src/trial.mjs';
-import { mkdtempSync as mk, rmSync as rm } from 'node:fs';
-import { tmpdir as td } from 'node:os';
-import { join as jn } from 'node:path';
-test('a reader a passing difference switched off comes back after a clean reading while changes is off', () => {
-  const dir = mk(jn(td(), 'of-fw-'));
-  try {
-    let t = 1000;
-    const guard = guardFor({ file: jn(dir, 'trial.json'), root: dir, now: () => t });
-    guard.register(); guard.record('reader', { checks: 10, mismatches: 0 }); guard.turnOn('reader'); t += 10;
-    guard.differ('reader'); t += 100_000;
-    guard.record('reader', { checks: 10, mismatches: 0 }); // a newer passed trial
-    assert.equal(guard.active('reader'), false);
-    keepReading({ guard, alarm: () => {}, judged: () => false }, { ok: true, detail: 'x' });
-    assert.equal(guard.active('reader'), true);
-  } finally { rm(dir, { recursive: true, force: true }); }
+  assert.equal(keepReading({ alarm: () => assert.fail('no alarm'), judged: () => false }, { ok: false, detail: '41 difference(s)' }), false);
 });
