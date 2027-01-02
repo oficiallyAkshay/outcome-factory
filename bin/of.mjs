@@ -123,7 +123,7 @@ import { startFreezeRecorder, freezeFile } from '../src/freeze-recorder.mjs';
 import { trackJob } from '../src/freeze-jobs.mjs';
 import { runawayPass } from '../src/runaway-rows.mjs';
 import { startsByCaller, startsLine } from '../src/command-starts.mjs';
-import { reading, append as logMemory, mark as markMemory, readLog, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
+import { reading, append as logMemory, mark as markMemory, readLog, markOnce, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
@@ -843,8 +843,8 @@ const commands = {
     const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
     const memoryLog = serial(e => console.error(`memory log: ${e.message}`))(async () => { logMemory(logFile(b.cfg.db), reading(await readMemoryBeside({ serve: process.pid }), Date.now(), engineCpu())); }); // beside the engine's thread, one at a time, each read with a time limit
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
-    // A start is a switch: new code runs from here, so `memory --overhead` never counts readings of the engine before it.
-    try { markMemory(logFile(b.cfg.db), 'engine start'); } catch (e) { console.error(`memory log: ${e.message}`); }
+    // A start of a new version is a switch: new code runs from here, so `memory --overhead` never counts readings of the engine before it. A restart of the same version is none.
+    try { markOnce(logFile(b.cfg.db), `engine start ${VERSION}`); } catch (e) { console.error(`memory log: ${e.message}`); }
     // While a sign-in question is open: look again each hour, and at once when the owner answers (src/sign-in-live.mjs).
     const signIn = signInOf(b.db, { browser: () => b.cfg.adapters?.agent?.browser, stateDir: dirname(b.cfg.db) });
     sched.interval(serial(e => console.error(`sign-in look: ${e.message}`))(() => signIn.tick()), 30_000).unref();

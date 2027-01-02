@@ -47,6 +47,14 @@ export function append(file, row, now = Date.now()) {
 
 export const mark = (file, label = '', now = Date.now()) => append(file, { t: now, mark: String(label).slice(0, 80) }, now);
 
+// Mark only when the label differs from the last mark: a restart of the same code is no switch, so restarts never keep the log under 20 hours.
+export function markOnce(file, label = '', now = Date.now()) {
+  const last = readLog(file).filter(r => r.mark !== undefined).pop();
+  if (last && last.mark === String(label).slice(0, 80)) return false;
+  mark(file, label, now);
+  return true;
+}
+
 const fail = why => Object.assign(new Error(why), { plain: true });
 const span = rows => (rows.length ? rows[rows.length - 1].t - rows[0].t : 0);
 const hours = ms => (ms / 3600_000).toFixed(1);
