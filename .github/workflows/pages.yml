@@ -93,6 +93,9 @@ jobs:
           if [ -f numbers.json ]; then cp numbers.json ../_site/; fi
           if [ -f notes.json ]; then cp notes.json ../_site/; fi
           if [ -d notes ]; then cp -R notes ../_site/; fi
+      - name: Strip image metadata, home paths and private hosts from the page archive
+        if: hashFiles('site/index.html') != ''
+        run: node scripts/release-clean.mjs _site && node scripts/release-clean.mjs --check _site # counts by rule only, never a found word
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         if: hashFiles('site/index.html') != ''
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
