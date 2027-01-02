@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open, SCHEMA_VERSION } from '../src/db.mjs';
-import { keepPosthog, reportsLines, reportsNow } from '../src/posthog-record.mjs';
+import { keepPosthog, reportsLines, reportsNow, reportsDetail } from '../src/posthog-record.mjs';
 import { COUNTED_REPOS as COUNTED_FOR_OWNER } from '../src/posthog-record.mjs';
 const O = COUNTED_FOR_OWNER[0].split('/')[0]; // the owner's name on GitHub
 
@@ -90,6 +90,11 @@ test('faults --reports adds 1 for a newest record older than 8 days', () => {
 test('faults --reports adds 1 when the engine or the Mac app has no record yet', () => {
   assert.deepEqual(reportsLines(board([rec(ENGINE, 1, 2)])), ['3', 'bad: 2 bad reports in the newest record of each repository', `record: ${MAC} has no record yet`]);
   assert.equal(reportsNow(board([])), 2, 'no record at all: both are missing');
+});
+
+test('faults --reports --list names each repository record: age, bad count and whether complete', () => {
+  const db = board([rec(ENGINE, 3, 2), { ...rec(MAC, 1, 0), complete: false, gap: 'the audit gave no read' }]);
+  assert.deepEqual(reportsDetail(db), [`repo: ${ENGINE.toLowerCase()} newest record 3 days old, bad 2, complete`, `repo: ${MAC.toLowerCase()} newest record 1 days old, bad 0, incomplete (the audit gave no read)`]);
 });
 
 test('faults --reports prints one number a proof can read; --list adds the parts', async () => {

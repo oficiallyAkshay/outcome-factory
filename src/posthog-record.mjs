@@ -174,3 +174,10 @@ export function reportsLines(db, now = db.now(), repoInfo = null) {
   if (repoInfo) for (const repo of COUNTED_REPOS) if (!Object.values(repoInfo).some(v => same(v?.github, repo))) lines.push(`board: no repository of the board matches ${repo}`);
   return [String(p.total), ...lines];
 }
+// --reports --list, after the parts: one line for each repository with a record (newest record age, bad count, complete or not), so the
+// part that keeps the count above 0 is named on the engine.
+export function reportsDetail(db, now = db.now()) {
+  const newest = new Map();
+  for (const r of recordsAll(db)) newest.set(String(r.body.repo ?? '').trim().toLowerCase(), r.body);
+  return [...newest].map(([repo, b]) => `repo: ${repo} newest record ${Math.floor((now - time(b.to)) / 86_400_000)} days old, bad ${count(b.bad) ? b.bad : 0}, ${b.complete === true ? 'complete' : `incomplete (${b.gap ?? 'no gap given'})`}`);
+}
