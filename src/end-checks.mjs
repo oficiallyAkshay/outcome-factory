@@ -585,7 +585,8 @@ async function auditWhole(c) {
   if (c.out?.prKind || c.out?.faultTest) return GO;
   const { faults, needs } = auditFaults(c.out);
   if (faults.length) return back(`audit-whole:${c.at}`, AUDIT_WHOLE_BACK(faults), { otherwise: fatal(`the audit result lacks: ${faults.join('; ')}`, { shape: true }) });
-  if (needs.length) return back(`audit-needs:${c.at}`, AUDIT_NEEDS_BACK(needs), { otherwise: fatal(`the audit left parts for a machine that has them: ${needs.join('; ')}`, { shape: true }) });
+  // A PostHog audit has one part, the read of PostHog, and its record is the result: a part that lacks a browser is no reason to send it away.
+  if (needs.length && !(c.out?.posthog && !posthogFaults(c.out.posthog).length)) return back(`audit-needs:${c.at}`, AUDIT_NEEDS_BACK(needs), { otherwise: fatal(`the audit left parts for a machine that has them: ${needs.join('; ')}`, { shape: true }) });
   return GO;
 }
 
