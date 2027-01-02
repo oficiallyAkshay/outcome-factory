@@ -4,6 +4,7 @@
 //   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_SPILLPROOF_LIST_COMMAND  CELL_SPILLPROOF_HASHES
 //   OP_CONNECT_HOST  OP_CONNECT_TOKEN  OP_VAULT  OP_ITEM (the one vault; every job gets every key of it: ./keys.mjs)
 //   CELL_GH_READ_APPS (optional, gh-lend.mjs)  CELL_CONFIG_REPOS (optional: the configuration repositories, config-repos.mjs)
+//   CELL_POOL_CREDIT (optional: where Pool Shark reads credit keys, pool-credit.mjs)
 //   CELL_START_CHECK  CELL_MACHINE (optional: a command that must pass before each job, and the name its records give the machine)
 //   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO  CELL_SPILLPROOF_REPO (the image sets both)
 import fs from 'node:fs';
@@ -18,6 +19,7 @@ import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFa
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
 import { pushRules, receiverRepos } from './config-repos.mjs';
+import { creditSettings } from './pool-credit.mjs';
 import { installPoolshark } from './poolshark.mjs';
 import { createSwap } from './mac-swap.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
@@ -29,7 +31,7 @@ import { exec, retiring, repoList, stateFolder, writeState } from './lib.mjs';
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 
 /** Pool Shark's settings: the pool of logins through cswap, or with none imported the machine's own login. */
-export const poolConfig = cswapPath => ({ ...(cswapPath ? { cswapPath } : { ownLogin: true }), secrets: { adapter: 'env' }, settingsChannelEnv: 'CELL_JOB_SETTINGS', updates: 'off', claims: { mode: 'off' } });
+export const poolConfig = (cswapPath, credit = null) => ({ ...(cswapPath ? { cswapPath } : { ownLogin: true }), secrets: { adapter: 'env' }, ...credit, settingsChannelEnv: 'CELL_JOB_SETTINGS', updates: 'off', claims: { mode: 'off' } });
 
 /** The limits of the jobs that run at once. CELL_CALL_SLOTS is for jobs with no repository; not set, they share CELL_SLOTS, which is then 1 or more. */
 export function slotLimits(env) {
@@ -99,7 +101,9 @@ async function main(env = process.env) {
 	stateFolder(stateDir);
 	env.POOLSHARK_STATE_DIR = stateDir;
 	env.POOLSHARK_CONFIG = path.join(stateDir, 'cell-poolshark.json');
-	writeState(env.POOLSHARK_CONFIG, `${JSON.stringify(poolConfig(machine || login.accounts ? onPath('cswap', env) : null))}\n`);
+	let credit;
+	try { credit = creditSettings(env.CELL_POOL_CREDIT, env); } catch (e) { log(e.message); return 1; }
+	writeState(env.POOLSHARK_CONFIG, `${JSON.stringify(poolConfig(machine || login.accounts ? onPath('cswap', env) : null, credit))}\n`);
 	// The private list arrives as a command that prints it, or as salted hashes, which go to a file. Both leave the environment.
 	const hashes = writeList(env.CELL_SPILLPROOF_HASHES, path.join(stateDir, 'spillproof', 'list')), command = env.CELL_SPILLPROOF_LIST_COMMAND?.trim();
 	delete env.CELL_SPILLPROOF_HASHES;

@@ -355,3 +355,11 @@ test('one item can hold every key, the vault goes by name, and the sign-in may b
 	fs.chmodSync(file, 0o644);
 	await assert.rejects(serviceEnv({ root: w.root, version: fs.realpathSync(path.join(w.root, 'current')), env: { HOME: w.home }, run: w.run, fetchImpl }), /others can read/);
 });
+
+test('creditKeys is a setting: it is checked, and the service gets it as CELL_POOL_CREDIT', () => {
+	const base = { connectHost: 'http://keys.example.invalid:8080', vault: 'Cells', connectTokenFile: '~/token' };
+	const credit = { adapter: '1password', onePassword: { refs: { ANTHROPIC_API_KEY_MAIN: { vault: 'Keys', item: 'Credit', field: 'credential' } } } };
+	assert.equal(checkSettings({ ...base, creditKeys: credit }).creditKeys.adapter, '1password');
+	assert.equal(checkSettings(base).creditKeys, undefined);
+	assert.throws(() => checkSettings({ ...base, creditKeys: { ...credit, adapter: 'env' } }), /1password/);
+});
