@@ -55,7 +55,7 @@ import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
 import { runsCount, runsJob } from '../src/chats-runs.mjs';
 import { answersCount, fingerprint, runAnswers, answersJob } from '../src/chat-answers.mjs';
 import { chatReplies } from '../src/chat-replies.mjs';
-import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
+import { plantedPress, browserDrive, plantUrl, plantHours, pagePick } from '../src/chat-plant.mjs';
 import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
 import { chromeLoad, chromeShot, findChrome } from '../src/page-chrome.mjs';
 import { liveShooter } from '../src/live-shot.mjs';
@@ -338,8 +338,11 @@ async function startFront({ db, token, web, port, api = {}, keepSocket = false, 
     }).catch(e => { try { child.kill(); } catch {} throw e; });
     // A reading of the live sample is kept one by one. A bad one raises one alarm and stops the kept ticket list only;
     // the front process and the change stay on.
+    // What the front process last said of its memory and of a fault it survived: the engine names them when it dies (src/front-watch.mjs deathCause).
+    const last = { memory: null, fault: null };
+    child.on('message', m => { if (m?.memory) last.memory = { ...m.memory, at: Date.now() }; else if (m?.fault) last.fault = m.fault; });
     child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, clear, log: m => console.error(m), judged: () => guard.active('changes'), stateDir: dirname(resolve(db)) }, m.reading); });
-    return { child, socket, port: bound };
+    return { child, socket, port: bound, cause: () => ({ ...last, now: Date.now() }) };
   } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
 
@@ -599,7 +602,7 @@ const commands = {
         if (f) { pages.front = f; try { bound(f.port); } catch (e) { fatal(e); } }
         return f;
       },
-      alarm: a => b.db.alarm(a), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
+      alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k), log: m => console.error(m), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
     const bound = p => {
       keepOwnerToken({ token }); claim({ port: p, version: VERSION, token });
       keepLimiter(limiterFile(b.cfg.db), { url: `http://127.0.0.1:${p}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/write-turn.mjs)
@@ -787,7 +790,7 @@ const commands = {
       // The agent's runs through the live chat (src/chats-runs.mjs): off until chat.runs names its outcome, cases and released code.
       chatRuns: { hours: () => 1 / 6, first: 200_000, run: work.track('chatRuns', serial(e => console.error(`chat runs: ${e.message}`))(async () => { await runsJob(b); return true; })) },
       // The planted chat press (src/chat-plant.mjs): every 15 minutes, by turns on a question and a proof, on chatPlant.url or else the engine's own page server.
-      chatPlant: { hours: () => plantHours(b.cfg), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { const r = await plantedPress(b.db, browserDrive({ pictures: join(dirname(resolve(b.cfg.db)), 'state', 'chat-press'), ...b.cfg.chatPlant, url: plantUrl(b.cfg) })); if (r.error) console.error(`planted chat press failed: ${r.error}`); await opensJob(b, { file: async plan => { const f = await fileFiling(b.db, b.adapters, plan); return f.receipt?.rows?.find(x => x.row === 'ticket')?.id ?? null; } }); return true; })) },
+      chatPlant: { hours: () => plantHours(b.cfg), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { const r = await plantedPress(b.db, browserDrive({ pictures: join(dirname(resolve(b.cfg.db)), 'state', 'chat-press'), ...b.cfg.chatPlant, url: plantUrl(b.cfg) }), undefined, pagePick(b.cfg, b.kernel)); if (r.error) console.error(`planted chat press failed: ${r.error}`); await opensJob(b, { file: async plan => { const f = await fileFiling(b.db, b.adapters, plan); return f.receipt?.rows?.find(x => x.row === 'ticket')?.id ?? null; } }); return true; })) },
       // Each kept page with no record is loaded in a real headless Chrome and gets one (src/page-loads.mjs): at engine start, then each minute.
       pageLoads: { hours: () => 1 / 60, first: 20_000, run: work.track('pageLoads', serial(e => console.error(`page loads: ${e.message}`))(async () => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
@@ -840,6 +843,8 @@ const commands = {
     const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
     const memoryLog = serial(e => console.error(`memory log: ${e.message}`))(async () => { logMemory(logFile(b.cfg.db), reading(await readMemoryBeside({ serve: process.pid }), Date.now(), engineCpu())); }); // beside the engine's thread, one at a time, each read with a time limit
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
+    // A start is a switch: new code runs from here, so `memory --overhead` never counts readings of the engine before it.
+    try { markMemory(logFile(b.cfg.db), 'engine start'); } catch (e) { console.error(`memory log: ${e.message}`); }
     // While a sign-in question is open: look again each hour, and at once when the owner answers (src/sign-in-live.mjs).
     const signIn = signInOf(b.db, { browser: () => b.cfg.adapters?.agent?.browser, stateDir: dirname(b.cfg.db) });
     sched.interval(serial(e => console.error(`sign-in look: ${e.message}`))(() => signIn.tick()), 30_000).unref();

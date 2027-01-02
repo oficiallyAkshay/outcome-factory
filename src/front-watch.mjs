@@ -14,12 +14,25 @@ export function writeDifferences(stateDir, r, at = Date.now()) {
   try { writeFileSync(`${file}.tmp`, JSON.stringify({ at: new Date(at).toISOString(), healed: !!r.healed, count: r.differences ?? r.list.length, differences: r.list }, null, 1)); renameSync(`${file}.tmp`, file); return true; } catch { return false; }
 }
 
-const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500, MAX_WAIT_MS = 60_000;
+const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500, MAX_WAIT_MS = 60_000, QUIET_MS = 5 * 60_000;
 
-export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped = () => false, firstFails = null }) {
+// What the engine knows of one death: the exit code or signal, and the last memory and fault the front process reported (`front.cause()`).
+export function deathCause(code, signal, front) {
+  const c = front?.cause?.() ?? {};
+  const mb = n => `${Math.round(n / 1048576)} MB`;
+  const parts = [signal ? `signal ${signal}` : `exit code ${code ?? 'none'}`];
+  if (c.memory) parts.push(`last memory ${mb(c.memory.rss)} resident, ${mb(c.memory.heapUsed)} heap, reported ${Math.round(((c.now ?? Date.now()) - c.memory.at) / 1000)} s before`);
+  if (c.fault) parts.push(`last fault: ${String(c.fault).slice(0, 200)}`);
+  return parts.join('; ');
+}
+
+export function watchFront({ start, alarm, clear = () => {}, log = () => {}, now = Date.now, wait = sleep, stopped = () => false, firstFails = null, quietMs = QUIET_MS }) {
   const deaths = [];
   let alarmed = false, tries = 0, first = true;
   const state = { front: null };
+  // An alarm the deaths raised ends once the front process has stayed up for quietMs: it is no standing fault.
+  let quiet = null;
+  const quietLater = () => { clearTimeout(quiet); quiet = setTimeout(() => { if (alarmed && !stopped() && now() - (deaths.at(-1) ?? 0) >= quietMs) { alarmed = false; try { clear('engine:front-dies'); } catch { /* the next quiet spell tries again */ } } }, quietMs); quiet.unref?.(); };
   // Starts the front process, again and again with a growing wait until one runs or the engine ends.
   const launch = async () => {
     for (;;) {
@@ -33,15 +46,17 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
   };
   const watch = front => {
     state.front = front;
-    front.child.once('exit', async () => {
+    front.child.once('exit', async (code, signal) => {
       if (stopped()) return;
+      const cause = deathCause(code, signal, front);
+      try { log(`front process died: ${cause}`); } catch { /* a log that fails changes nothing */ }
       const t = now();
       deaths.push(t);
       while (deaths.length && t - deaths[0] > WINDOW_MS) deaths.shift();
       state.front = null;
       const over = deaths.length >= LIMIT;
       if (!over) { alarmed = false; tries = 0; }
-      else if (!alarmed) { alarmed = true; alarm({ key: 'engine:front-dies', text: `the front process died ${deaths.length} times in a minute, so the engine tries again with a growing wait until it stays up` }); }
+      else if (!alarmed) { alarmed = true; alarm({ key: 'engine:front-dies', text: `the front process died ${deaths.length} times in a minute (last: ${cause}), so the engine tries again with a growing wait until it stays up` }); quietLater(); }
       await wait(over ? backoff(++tries, 1000, MAX_WAIT_MS) : AGAIN_MS);
       await launch();
     });

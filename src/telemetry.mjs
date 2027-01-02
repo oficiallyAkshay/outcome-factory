@@ -8,6 +8,12 @@ import { engineHome } from './claim.mjs';
 export const ALLOWLIST = JSON.parse(readFileSync(new URL('./telemetry-allowlist.json', import.meta.url), 'utf8'));
 const { version: PKG_VERSION } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
+/** The cause of an engine_fault that names none of its own, one row for each kind on the allowlist (a test fails a kind with no row). */
+export const FAULT_CAUSE = { crash: 'crash', uncaught: 'uncaught', loop: 'loop', stuck: 'stuck', idle: 'idle', slow: 'slow', connect: 'connect' };
+
+/** The cause of an app_fault, one row for each kind on the allowlist (a test fails a kind with no row). */
+export const APP_FAULT_CAUSE = { crash: 'crash', uncaught: 'uncaught', slow: 'slow', shown: 'shown', onboarding: 'onboarding', engine_crash: 'engine_crash', engine_exit: 'engine_exit', node: 'node', start: 'start', port: 'port', missing: 'missing', update: 'update' };
+
 export const DEFAULT_HOST = 'https://us.i.posthog.com';
 export const consentFile = (home = engineHome()) => join(home, 'consent.json');
 
@@ -49,7 +55,9 @@ function check(f, v, at) {
     }
     case 'group': {
       if (!v || typeof v !== 'object' || Array.isArray(v)) refuse(at, 'is not a group');
-      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, f.fields[k] ? check(f.fields[k], x, `${at}.${k}`) : notListed(`${at}.${k}`)]));
+      const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, f.fields[k] ? check(f.fields[k], x, `${at}.${k}`) : notListed(`${at}.${k}`)]));
+      for (const [k, g] of Object.entries(f.fields)) if (g.required && v[k] === undefined) refuse(`${at}.${k}`, 'is required and missing');
+      return out;
     }
     default: return refuse(at, `has an unknown type ${f.type}`);
   }

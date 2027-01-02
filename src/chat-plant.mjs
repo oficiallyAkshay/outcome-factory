@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
 import { pressStart, pressEnd } from './chat-presses.mjs';
 import { plantedOf } from './chat-planted.mjs';
+import { pagePick, serveRelease } from './page-source.mjs';
+export { pagePick };
 import { pressSelectors, PLANTED_FLAG, APP_PLANT_FLAG, VERSION_ATTR } from './chat-markers.mjs';
 
 export const HOLD_MS = 5000;
@@ -31,16 +33,19 @@ const KINDS = ['question', 'proof'];
 // drive({ kind, place, held, fromClosed, holdMs, closed, open, start, end }): the browser. It calls start(version) at the press and
 // end('ready'|'closed'|'failed', reason, picture) when the field takes text and Send is on, the closed note shows, or it fails. A press the
 // driver leaves with no end, or a driver that throws, is ended as failed. Returns the press record.
-export async function plantedPress(db, drive, now = () => db.now()) {
+export async function plantedPress(db, drive, now = () => db.now(), pick = null) {
   const n = Number(db.kv(COUNT) ?? 0);
   db.kv(COUNT, String(n + 1));
   const kind = KINDS[n % 2], { place, held, fromClosed } = turnOf(Math.floor(n / 2));
   const where = kind === 'proof' ? 'outcome' : place;
   const { open, closed } = plantedOf(kind);
+  // The page this press opens (src/page-source.mjs pressedPage): a pick that fails leaves the served page as it is.
+  const chosen = pick ? await Promise.resolve(pick()).catch(() => null) : null;
+  const page = chosen ? { ...chosen.page, behind: chosen.behind } : null;
   let id = null, ended = false;
-  const start = version => { if (id) return; id = pressStart(db, { kind, id: open, place: where, held, ...(version ? { version } : {}) }, now()).id; };
+  const start = version => { if (id) return; id = pressStart(db, { kind, id: open, place: where, held, ...(page ? { page } : {}), ...(version ? { version } : {}) }, now()).id; };
   const end = (outcome, reason, picture) => { if (id && !ended) { ended = true; pressEnd(db, id, { outcome, reason, picture }, now()); } };
-  try { await drive({ kind, place: where, held, fromClosed, holdMs: HOLD_MS, closed, open, start, end }); }
+  try { await drive({ kind, place: where, held, fromClosed, holdMs: HOLD_MS, closed, open, start, end, ...(chosen?.dir ? { pageDir: chosen.dir } : {}) }); }
   catch (e) { if (!id) start(); const error = String(e?.message ?? e).split('\n')[0]; end('failed', error); return { id, kind, place: where, held, fromClosed, error }; }
   if (!id) start();
   end('failed');
@@ -53,12 +58,15 @@ export const plantedAddress = (url, place) => `${url}${String(url).includes('?')
 // The browser, through puppeteer-core when it is installed beside the engine; the engine has no dependency of its own. Without it the
 // press is recorded as failed, so the count stays 0 and `--why` says so. The selectors are the app's: set under `chatPlant.selectors`.
 const PUPPETEER = 'puppeteer-core';
-export function browserDrive({ url, chrome = chromePath(), selectors = {}, load = () => import(PUPPETEER), pictures = null } = {}) {
+export function browserDrive({ url, chrome = chromePath(), selectors = {}, load = () => import(PUPPETEER), pictures = null, serve = serveRelease } = {}) {
   const s = { ...pressSelectors(), ...selectors };
   return async ctx => {
     if (!url) throw new Error('chatPlant.url is not set');
     if (!chrome) throw new Error('no Chrome found: install Chrome or Chromium, or set chatPlant.chrome or CHROME');
     const { default: puppeteer } = await load().catch(e => { throw new Error(`puppeteer-core is not installed beside the engine (${String(e?.message ?? e).split('\n')[0]})`); });
+    // The release the press was given: its folder is served for the run, the engine still answers the routes.
+    const release = ctx.pageDir ? await serve(ctx.pageDir, url) : null;
+    const base = release?.url ?? url;
     const browser = await puppeteer.launch({ executablePath: chrome, headless: true });
     let page = null;
     // A failed press keeps a picture of the page, named by the time and the object; no folder, or a page that cannot be drawn: no picture.
@@ -73,7 +81,7 @@ export function browserDrive({ url, chrome = chromePath(), selectors = {}, load 
         page.on('request', r => { if (/\/api\/(questions\/[^/]+\/chat|chats\/[^/]+\/[^/]+)/.test(r.url()) && r.method() === 'GET') setTimeout(() => r.continue().catch(() => {}), ctx.holdMs); else r.continue().catch(() => {}); });
       }
       // The app keeps a live stream open, so the network never goes quiet: the page is loaded when its document is, and the wait for the object follows.
-      await page.goto(plantedAddress(url, ctx.place), { waitUntil: 'domcontentloaded', timeout: DRAW_MS });
+      await page.goto(plantedAddress(base, ctx.place), { waitUntil: 'domcontentloaded', timeout: DRAW_MS });
       // The Needs page draws one question at a time, so a question is opened by its address. The click comes after the app has drawn it:
       // a click at once found nothing ("No element found for selector") and every press failed.
       const show = async id => {
@@ -98,6 +106,6 @@ export function browserDrive({ url, chrome = chromePath(), selectors = {}, load 
       const picture = await keep();
       const error = String(e?.message ?? e).split('\n')[0];
       ctx.start(); ctx.end('failed', error, picture);
-    } finally { await browser.close(); }
+    } finally { await browser.close(); release?.close?.(); }
   };
 }

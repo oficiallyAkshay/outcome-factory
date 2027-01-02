@@ -177,3 +177,9 @@ test('an agent under a launcher, a second agent and a codex agent count as agent
   assert.equal(jobPart(j, 'wrapper helpers'), 4000, 'only gh is a helper');
   assert.equal(j.rss, 50000 + 2000 + 200000 + 150000 + 100000 + 3000 + 4000, 'each process counts once');
 });
+
+test('overhead counts a reading with many jobs as eight jobs: only the job parts shrink', () => {
+  const rows = rowsOf(22, 3, 500);
+  rows[5].jobs = 24; rows[5].parts = { serve: 1000, wrapper: 2400, 'wrapper helpers': 1200 };
+  assert.equal(overheadMax(rows, NOW), 1000 + 800 + 400);
+});

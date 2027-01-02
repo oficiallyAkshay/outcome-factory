@@ -33,3 +33,10 @@ test('the text of a repository with no Shipsheet settings is unchanged', () => {
   assert.equal(shipsheetLanding(plain, false), plain);
   assert.match(plain, /`Kind: fix` or `Kind: feature`/);
 });
+
+test('a pin-only change to the repo-checks workflow needs no change file', async () => {
+  const { readFileSync } = await import('node:fs');
+  const real = globsOf(readFileSync(new URL('../.shipsheet/not-shipped', import.meta.url), 'utf8'));
+  assert.equal(missingChangeFile([f('M', '.github/workflows/repo-checks.yml')], real), null);
+  assert.deepEqual(missingChangeFile([f('M', '.github/workflows/release.yml')], real), ['.github/workflows/release.yml']);
+});

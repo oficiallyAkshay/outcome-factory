@@ -63,7 +63,8 @@ test('a path, an email, a title with spaces or an absolute file name is refused'
 
 test('every built event carries no location, no person profile, no address and the shared install id', () => {
   for (const name of Object.keys(ALLOWLIST.events)) {
-    const out = buildEvent(name, {}, opts);
+    const required = Object.fromEntries(Object.entries(ALLOWLIST.events[name].fields).filter(([, f]) => f.required).map(([k, f]) => [k, f.values[0]]));
+    const out = buildEvent(name, required, opts);
     assert.equal(out.distinct_id, ID);
     assert.equal(out.properties.$geoip_disable, true);
     assert.equal(out.properties.$process_person_profile, false);
@@ -115,15 +116,15 @@ test('a PostHog fault or refusal is reported, never thrown, and the default cons
 
 test('an app fault may carry the exit code, the problem and the wider kind, step and error lists', () => {
   const out = buildEvent('app_fault', {
-    kind: 'engine_exit', step: 'doctor', exit_code: 1, problem: 'port', error_name: 'typeerror', error_code: 'other',
+    kind: 'engine_exit', cause: 'unknown', step: 'doctor', exit_code: 1, problem: 'port', error_name: 'typeerror', error_code: 'other',
   }, opts);
   assert.equal(out.properties.exit_code, 1);
   assert.equal(out.properties.problem, 'port');
   for (const bad of [{ exit_code: 'x' }, { exit_code: -1 }, { problem: 'a private message' }])
-    assert.throws(() => buildEvent('app_fault', { kind: 'crash', ...bad }, opts));
+    assert.throws(() => buildEvent('app_fault', { kind: 'crash', cause: 'unknown', ...bad }, opts));
 });
 
 test('an app fault of kind update (a failed automatic update) is accepted', () => {
-  const out = buildEvent('app_fault', { kind: 'update' }, opts);
+  const out = buildEvent('app_fault', { kind: 'update', cause: 'unknown' }, opts);
   assert.equal(out.properties.kind, 'update');
 });

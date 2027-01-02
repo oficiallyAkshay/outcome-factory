@@ -89,21 +89,23 @@ test('the crash marker keeps the error words and the origin, never the message',
 });
 
 test('the allowlist refuses an engine_fault or app_fault with a field or a word that is not listed', () => {
-  for (const [ev, base] of [['engine_fault', { kind: 'loop' }], ['app_fault', { kind: 'crash' }]]) {
+  for (const [ev, base] of [['engine_fault', { kind: 'loop', cause: 'loop' }], ['app_fault', { kind: 'crash', cause: 'unknown' }]]) {
     assert.doesNotThrow(() => buildEvent(ev, { ...base, cause: 'unknown', origin: 'none' }, opts), ev);
     for (const bad of [{ cause: 'made up reason' }, { cause: 'not-a-code' }, { origin: 'elsewhere' }, { error_name: 'jos-error' }, { error_code: 'e_private' }, { message: PRIVATE }, { stack: 'at x' }, { path: 'a/b' }]) {
       assert.throws(() => buildEvent(ev, { ...base, ...bad }, opts), /allowlist|refused/, `${ev} ${JSON.stringify(bad)}`);
     }
   }
-  assert.throws(() => buildEvent('app_fault', { kind: 'crash', file: 'src/engine.mjs' }, opts), /refused/, 'an engine file is no app file');
-  assert.throws(() => buildEvent('app_fault', { kind: 'crash', file: 'mac/../etc/x.swift' }, opts), /refused/);
-  assert.throws(() => buildEvent('app_fault', { kind: 'crash', file: 'x/mac/Main.swift' }, opts), /refused/);
+  assert.throws(() => buildEvent('app_fault', { kind: 'crash', cause: 'unknown', file: 'src/engine.mjs' }, opts), /refused/, 'an engine file is no app file');
+  assert.throws(() => buildEvent('app_fault', { kind: 'crash', cause: 'unknown', file: 'mac/../etc/x.swift' }, opts), /refused/);
+  assert.throws(() => buildEvent('app_fault', { kind: 'crash', cause: 'unknown', file: 'x/mac/Main.swift' }, opts), /refused/);
   assert.doesNotThrow(() => buildEvent('app_fault', { kind: 'onboarding', file: 'mac/Setup.swift', line: 4, function: 'Onboarding.stepOpened', step: 'connect', error_name: 'error', cause: 'unknown', origin: 'ours' }, opts));
-  assert.doesNotThrow(() => buildEvent('app_fault', { kind: 'uncaught', file: 'web/views/status.js', line: 9, function: 'render' }, opts));
+  assert.doesNotThrow(() => buildEvent('app_fault', { kind: 'uncaught', cause: 'unknown', file: 'web/views/status.js', line: 9, function: 'render' }, opts));
 });
 
-test('the cause words are the codes of the fault list plus the send-back words, and the app lists hold the same words', () => {
+test('the cause words are the codes of the fault list plus the send-back words, and the app list adds one word for each app-only kind', () => {
   const f = ALLOWLIST.events.engine_fault.fields, a = ALLOWLIST.events.app_fault.fields;
-  assert.deepEqual(f.cause.values, [...codes, 'send-back', 'retry', 'redo']);
-  for (const k of ['cause', 'origin', 'error_name', 'error_code']) assert.deepEqual(a[k].values, f[k].values, k);
+  assert.deepEqual(f.cause.values, codes);
+  const appOnly = ['shown', 'onboarding', 'engine_crash', 'engine_exit', 'node', 'start', 'port', 'missing', 'update'];
+  assert.deepEqual(a.cause.values, [...f.cause.values, ...appOnly], 'cause');
+  for (const k of ['origin', 'error_name', 'error_code']) assert.deepEqual(a[k].values, f[k].values, k);
 });
