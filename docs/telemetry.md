@@ -108,4 +108,6 @@ When the engine meets a fault, it sends `engine_fault`, only when usage sharing 
 | `origin` | short word | Where a thrown error came from: ours (a file of our code is named), outside (no frame of ours), none (nothing was thrown) or unplaced (thrown, but the program could not record where). |
 | `mac_version` | version | The version of the Mac app that runs the engine. |
 
+The Mac app's `app_fault` report also requires a `cause`. Its fixed list holds one word for each kind of app fault, mostly the kind word itself (shown, onboarding, engine_crash, engine_exit, node, start, port, missing, update, plus crash, uncaught and slow), and `APP_FAULT_CAUSE` in `src/telemetry.mjs` holds one row for each kind.
+
 Every row of the first table is the `daily_usage` entry of `src/telemetry-allowlist.json`, and every row of the fault table is its `engine_fault` entry. `tests/telemetry-page.test.mjs` fails when this page and those entries differ.
