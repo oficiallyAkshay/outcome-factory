@@ -77,3 +77,16 @@ test('faults --reports --list names the open audit of a repository with no recor
   assert.equal(lines[0], `audit: ${O}/outcome-factory has no record and no open audit`);
   assert.match(lines[1], /^audit: .+ has no record; AUD-1 is \w+, held by FIX-1$/);
 });
+
+test('an open audit held by an unfinished blocker does not keep the repository from a new audit, and the new one holds the next pass off', async () => {
+  const db = open(':memory:', { now: () => T0 }), t = tracker();
+  const info = { mac: { github: COUNTED_FOR_OWNER[1] } };
+  db.upsertTicket({ id: 'FIX-9', source: 'local', job: 'build', intent: 'open', title: 'Fix the fault that stopped the audit' });
+  db.upsertTicket({ id: 'AUD-9', source: 'local', job: 'audit', intent: 'open', title: titleOf('mac'), blockers: ['FIX-9'] });
+  assert.equal(reportsNow(db), 2, 'no record: the count reads 2 behind the held audit');
+  assert.deepEqual(owed(db, info).map(o => o.key), ['mac'], 'the held audit reads nothing, so a new one is owed');
+  assert.equal((await fileAudits({ db, tracker: t, repoInfo: info })).length, 1);
+  assert.deepEqual(owed(db, info), [], 'the new audit has no blocker and holds the next pass off');
+  db.upsertTicket({ id: 'FIX-9', source: 'local', job: 'build', intent: 'closed', title: 'Fix the fault that stopped the audit' });
+  assert.deepEqual(owed(db, info), [], 'a blocker done makes the old audit runnable, and the new one is still open');
+});
