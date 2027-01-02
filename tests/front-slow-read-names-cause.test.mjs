@@ -30,7 +30,7 @@ test('a read over 100 ms is recorded as a slow row with the process that answere
   try {
     for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
     const port = front.address().port;
-    await call(port, '/api/lanes'); // fast: no row
+    await call(port, '/api/lanes'); // fast: a plain read row that names the reader, never a slow row
     await call(port, '/api/integrations'); // the engine takes 250 ms
     const rowsOf = () => existsSync(times) ? readFileSync(times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
     // A stall row of the front's own thread can make the file before the slow read's row is written: wait for the read's row.
@@ -38,7 +38,7 @@ test('a read over 100 ms is recorded as a slow row with the process that answere
     const all = rowsOf();
     // A loaded runner can stall the front's own thread: that is a row of its own (`front-loop`), and it slows the fast read too. Without such a stall the fast read has no row.
     const stalled = all.some(r => r.what === 'front-loop');
-    const rows = all.filter(r => r.what !== 'front-loop' && (!stalled || r.what === 'GET integrations'));
+    const rows = all.filter(r => r.what !== 'front-loop' && !(r.kind === 'read' && r.ok && r.by === 'reader') && (!stalled || r.what === 'GET integrations'));
     assert.equal(rows.length, 1, 'one row: the slow read');
     assert.equal(rows[0].kind, 'slow'); assert.equal(rows[0].ok, true); assert.equal(rows[0].what, 'GET integrations');
     assert.ok(told.some(l => /front slow read: route GET integrations, answered by engine, waited on engine/.test(l)), told.join('\n'));
