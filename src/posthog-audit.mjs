@@ -1,6 +1,6 @@
 // The audit that stores the PostHog record. The record comes from a done audit of the repository (src/posthog-record.mjs, keepPosthog), and
 // nothing started one for the engine and the Mac app, so `faults --reports` counted "no record yet" for each, for ever. Each pass: a counted
-// repository with no record, or a newest record near the stale age, with no open audit of it gets one audit ticket filed. Pure of the clock.
+// repository with no record, or a newest record near the stale age, with no open audit of it that can run gets one audit ticket filed. Pure of the clock.
 import { COUNTED_REPOS, REPORTS_STALE_DAYS, recordsOfRepo } from './posthog-record.mjs';
 import { AUDIT_SHAPE } from './audit-shape.mjs';
 import { ENGINE_ROLE } from './filing-check.mjs';
@@ -18,7 +18,9 @@ export function owed(db, repoInfo, now = db.now()) {
   return countedKeys(repoInfo).filter(({ key, github }) => {
     const last = recordsOfRepo(db, github).at(-1);
     const due = !last || now - Date.parse(last.body.to) > RENEW_DAYS * 86_400_000;
-    const open = db.tickets().some(t => t.title === titleOf(key) && !ended(t));
+    // An open audit held by a blocker that is not done runs no read, so it stands for no audit: a held one never made a record, and the
+    // count stayed at "no record yet" for ever behind it. A new audit is owed, and an audit that runs holds the next pass off as before.
+    const open = db.tickets().some(t => t.title === titleOf(key) && !ended(t) && !(t.blockers ?? []).some(id => { const b = db.ticket(id); return b && !ended(b); }));
     return due && !open;
   });
 }
