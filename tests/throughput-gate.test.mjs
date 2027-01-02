@@ -38,3 +38,13 @@ test('with no window open nothing is read or sent', async () => {
   await wait(60);
   assert.equal(reads, 0);
 });
+
+test('a passing minute is no change: busy minutes do not make a message', async () => {
+  const db = open(':memory:');
+  let m = 1;
+  const w = createWatcher(db, { gapMs: 30, catchupMs: 1e9, answer: async () => ({ home: { busy: [{ ticket: 'A', started: 5, minutes: m++ }] }, queued: 1 }) });
+  const c = client(); w.add(c);
+  for (const id of ['A', 'B', 'C']) { db.upsertTicket({ id, source: 't', title: id, intent: 'open', job: 'build', created: Date.now() }); await wait(80); }
+  assert.equal(sent(c).length, 1);
+  c.close();
+});

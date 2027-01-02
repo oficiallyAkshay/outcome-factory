@@ -239,7 +239,7 @@ export async function runReaderTrial({ guard, dbFile, isolate = false, now = Dat
 // At each engine start: the reader has no record yet (a first start, or none that passed) -> its trial runs on a copy of the board, one
 // at a time and at low priority, and on a pass switches the change on (the front process takes the port at the next start). A failed
 // record stays a day before the next try; a trial that throws leaves a failed record naming the cause. An owner's off is kept. Never throws.
-export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Date.now, ...o }) {
+export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Date.now, alarm = () => {}, clearAlarm = () => {}, ...o }) {
   try {
     guard.register();
     const e = guard.entry('reader');
@@ -253,5 +253,8 @@ export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Da
       if (!isLock(err)) guard.reading('reader', { ok: false, detail: `the trial did not run: ${String(err?.message ?? err).slice(0, 120)}`, each: true });
     }
   } catch { /* the file cannot be written; the next start tries again */ }
-  return guard.active('reader') ? 'new' : 'old';
+  // A reader that stays off with no difference to show for it was silent: name the reason where the owner looks.
+  const on = guard.active('reader');
+  try { if (!on && guard.whyOff?.('reader')) alarm({ key: 'trial:reader:off', text: `the reader is off and the engine answers the window's reads: ${guard.whyOff('reader')}` }); else if (on) clearAlarm('trial:reader:off'); } catch { /* the reason is in the trial file */ }
+  return on ? 'new' : 'old';
 }
