@@ -170,15 +170,15 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // (the answer is one event per round, a note carries its key, a stream setting is a set, a press start carries its key and a press end is refused once it has one), so a window that sends it again changes nothing twice.
   const SAVE = new Set(['PUT', 'PATCH', 'DELETE']), POST_SAVE = /^\/api\/(tickets\/[^/]+\/(answer|notes|picks)|lanes\/[^/]+|config|roles\/[^/]+)$|^\/api\/chat-presses(\/[^/]+\/end)?$/;
   const isSave = req => SAVE.has(req.method) || (req.method === 'POST' && POST_SAVE.test(new URL(req.url, 'http://x').pathname));
-  const guardSilence = (up, res, req) => {
+  const guardSilence = (up, res, req, left = saveMs) => {
     if (req && isSave(req)) {
       const s = setTimeout(() => {
         if (res.headersSent) return;
         cut(up, 'the save was not confirmed in time');
-        const body = Buffer.from(JSON.stringify({ error: `the engine did not confirm the save within ${saveMs / 1000} s (it is restarting or busy): the old value is kept, send it again`, saveRefused: true }));
+        const body = Buffer.from(JSON.stringify({ error: `the engine did not confirm the save within ${saveMs / 1000} s (it is restarting or busy): the old value is kept, send it again`, saveRefused: true, reason: 'the engine did not answer in time' }));
         res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1' });
         res.end(body);
-      }, saveMs);
+      }, left);
       s.unref?.();
       up.on('response', () => clearTimeout(s));
       up.on('close', () => clearTimeout(s));
@@ -211,7 +211,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   };
   const refuseAway = (res, req) => {
     if (req && req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname) && !req.checkNoted) { req.checkNoted = true; noteLost(req, req.frontAt ?? Date.now(), 'the front process refused the check request: the engine did not answer'); }
-    const body = Buffer.from(JSON.stringify({ error: 'engine away', engineAway: true, since: new Date(away || Date.now()).toISOString() }));
+    // A save that is refused says so and says why (a window that sees `saveRefused` keeps the old value and sends it again), never a silent wait to its own limit.
+    const body = Buffer.from(JSON.stringify({ error: 'engine away', engineAway: true, since: new Date(away || Date.now()).toISOString(), ...(req && isSave(req) && { saveRefused: true, reason: 'the engine is restarting or away: the save was not made, the old value is kept, send it again' }) }));
     res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1', ...awayHeaders() });
     res.end(body);
   };
@@ -446,8 +447,14 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // A ticket-answer save is confirmed the same way (7,336 ms live at 7 jobs, 2027-01-01: it waited behind a pass on the engine's thread). The answer is one event
   // written by the reader's connection; the controller reads it from the database, so the engine needs no word after it.
   const ANSWER_SAVE = /^\/api\/tickets\/[^/]+\/answer$/;
+  // A lane save (POST /api/lanes/:id: a stream's mode, slots or name) is confirmed the same way (1,003 ms, 5,007 ms and 8,379 ms live at 18 jobs, 2027-01-02). It writes one field of the
+  // settings file, a set, so a second try changes nothing twice; the engine's own config reload brings it to the scheduler. The order of the lanes (PUT /api/lanes/order) stays the engine's.
+  const LANE_SAVE = /^\/api\/lanes\/(?!order$)[^/]+$/;
+  // A settings save (POST /api/config: the pause, the limits, the runner) is confirmed the same way (1,011 ms in the live-size load, 2027-01-02). The reader writes the file and the
+  // pause; the engine is told after the answer, takes the pause at once from the file and sends its events. A reader that fails leaves the save to the engine as before.
+  const CONFIG_SAVE = /^\/api\/config$/;
   const layoutSave = (req, res, p) => {
-    const layout = LAYOUT_SAVE.exec(p);
+    const layout = LAYOUT_SAVE.exec(p), began = Date.now();
     const parts = [];
     req.on('data', c => parts.push(c));
     req.on('end', () => {
@@ -458,7 +465,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (over) return; over = true; req.saveWhy ??= 'reader-fell-back';
         if (down()) return refuseAway(res, req);
         const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, a => { away = 0; res.writeHead(a.statusCode, clean(a.headers)); a.pipe(res); });
-        guardSilence(up, res, req);
+        guardSilence(up, res, req, Math.max(100, saveMs - (Date.now() - began))); // the whole save is refused at saveMs, the wait for the readers counted
         up.on('error', e => { failed(e); if (!res.headersSent) refuse(res, 502, 'engine away'); });
         up.end(data);
       };
@@ -478,6 +485,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
             res.writeHead(a.statusCode, { ...clean(a.headers), 'content-length': body.length, 'x-answered-by': 'front', 'x-saved-by': 'reader', ...awayHeaders() });
             res.end(body);
             if (a.statusCode === 200 && layout && !down()) sendToEngine('POST', `/api/streams/${layout[1]}/layout-saved`, {});
+            if (a.statusCode === 200 && CONFIG_SAVE.test(new URL(req.url, 'http://x').pathname)) { configSavedAt = Date.now(); savedConfig = null; for (const k of [...sumKept.keys()]) if (CONFIG_READ.test(k)) sumKept.delete(k); if (!down()) sendToEngine('POST', '/api/config-saved', {}); }
           });
         });
         call.on('error', lose);
@@ -726,7 +734,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h, at) => { keepSum(req.url, body, h, at); if (!kept.has(req.url)) keepRead(req.url, req.url, h, body); });
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if ((req.method === 'PUT' || req.method === 'DELETE') && owner && !proxied && LAYOUT_SAVE.test(p) && slots.some(x => x.up)) return layoutSave(req, res, p);
-        if (req.method === 'POST' && owner && !proxied && ANSWER_SAVE.test(p) && slots.some(x => x.up)) return layoutSave(req, res, p);
+        if (req.method === 'POST' && owner && !proxied && (ANSWER_SAVE.test(p) || LANE_SAVE.test(p) || CONFIG_SAVE.test(p)) && slots.some(x => x.up)) return layoutSave(req, res, p);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
           if (down()) return refuseAway(res, req);

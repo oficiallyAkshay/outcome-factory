@@ -1811,9 +1811,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (name !== undefined) { const set = setLaneName(configFile, params.id, name); L.lanes.find(l => l.id === params.id).name = set ?? undefined; }
       if (slots !== undefined) L = setLaneSlots(configFile, params.id, slots);
       if (mode !== undefined) [...L.lanes, ...L.pools].find(l => l.id === params.id).mode = setLaneMode(configFile, params.id, mode).mode;
+      // The answer reads the counts of the board as the memo holds them (a save changes no run), before the memo is dropped: a board built for the
+      // answer held the save behind 150 to 330 ms of work on 6,400 tickets, and longer behind a pass.
+      const view = laneView();
       placeMemo = lastList = null; // the mode is changed in place, so the memo's layout key does not see it
       watcher.config();
-      json(res, 200, laneView());
+      json(res, 200, view);
     } },
     // order is the stored sort key, not the position that reads show.
     { method: 'PUT', path: '/api/outcomes/:id/place', handler: async ({ params, req, res }) => {
@@ -1842,6 +1845,15 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, writeLayout(params, item));
     } },
     // The front process confirmed a layout save on a reader thread's connection: this tells the engine, which sends `layout` on its stream.
+    // The front process confirmed a settings save on a reader thread's connection: this tells the engine, which takes the pause from the file and sends its events.
+    { method: 'POST', path: '/api/config-saved', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'tells a settings save');
+      if (!configFile) throw httpError(409, 'no config file');
+      onSettings(settings(configFile));
+      syncEngine();
+      watcher.config();
+      json(res, 200, { ok: true });
+    } },
     { method: 'POST', path: '/api/streams/:id/layout-saved', handler: async ({ params, req, res }) => {
       await ownerOnly(req, 'tells a layout save');
       watcher.layout(streamOf(params.id));

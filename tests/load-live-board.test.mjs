@@ -43,7 +43,7 @@ test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} 
   if (enforce) assert.deepEqual(slowReads(t), [], 'reads whose slowest 1 in 100 waited over the limit');
   // Every save of the window is confirmed inside 1 s, also while the tracker takes 3 s and the engine is in the middle of a pass (the proof
   // "Saves land at once" counts a save over 1 s as a miss). The limit is a fixed 1 s, not a count of loops.
-  for (const route of ['PUT /api/tickets/:id/sign', 'PUT /api/tickets/:id/blockers', 'PUT /api/outcomes/:id/place', 'PUT /api/tickets/:id/line', 'POST /api/tickets/:id/answer', 'PUT /api/streams/:id/layout/:kind/:item', 'POST /api/lanes/:id'])
+  for (const route of ['PUT /api/tickets/:id/sign', 'PUT /api/tickets/:id/blockers', 'PUT /api/outcomes/:id/place', 'PUT /api/tickets/:id/line', 'POST /api/tickets/:id/answer', 'PUT /api/streams/:id/layout/:kind/:item', 'POST /api/lanes/:id', 'POST /api/config'])
     assert.ok(saves.some(([x]) => x === route), `the client made a save on ${route}`);
   if (enforce) assert.deepEqual(saves.filter(([, , ms]) => ms > 1000).map(([route, , ms]) => `${route} ${ms} ms`), [], 'saves confirmed after 1 s');
 });
