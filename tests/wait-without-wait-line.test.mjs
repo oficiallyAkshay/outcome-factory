@@ -16,3 +16,14 @@ test('verdict wait with no wait line passes the shape check and files like more'
   await assert.doesNotReject(code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { children: db.children('G').map(k => ({ id: k.id })), review } }).catch(e => { assert.doesNotMatch(e.message, /verdict is wait/); }));
   assert.deepEqual(db.lines('G').map(l => l.state), ['met', 'not met']);
 });
+
+test('verdict wait with every line met passes the shape check', async () => {
+  const db = open(':memory:');
+  const { code } = builtins({ tracker: local({ db }) });
+  db.upsertTicket({ id: 'H', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first\n- second' });
+  db.raw.prepare("UPDATE lines SET proof=NULL WHERE outcome='H'").run();
+  for (const n of [1, 2]) db.upsertTicket({ id: `J${n}`, source: 's', parent: 'H', intent: 'closed', line: n });
+  const review = { status: 'done', result: 'r', verdict: 'wait', lines: [{ line: 1, result: 'met' }, { line: 2, result: 'met' }] };
+  await code['outcome.apply']({ db, run: 'H#1', ticket: db.ticket('H'), step: {}, outputs: { children: db.children('H').map(k => ({ id: k.id })), review } }).catch(e => { assert.doesNotMatch(e.message, /verdict is wait/); });
+  assert.deepEqual(db.lines('H').map(l => l.state), ['met', 'met']);
+});

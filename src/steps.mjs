@@ -654,6 +654,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A review that says wait while every line it judged is met or not met (none waits, no proof line is open) has nothing to look at later:
   // its not met lines are work to file, so the verdict reads more (live, 2026-12: a wait of this kind failed the step three times).
   if (!only && r.verdict === 'wait' && Array.isArray(r.lines) && r.lines.some(l => l?.result === 'not met') && !r.lines.some(l => l?.result === 'wait') && !db.lines(ticket.id).some(l => l.proof && l.state !== 'met')) r = { ...r, verdict: 'more' };
+  // The same wait where every line it judged is met has nothing to look at later either: the lines hold, so the verdict reads met.
+  if (!only && r.verdict === 'wait' && Array.isArray(r.lines) && r.lines.length && r.lines.every(l => l?.result === 'met') && !db.lines(ticket.id).some(l => l.proof && l.state !== 'met')) r = { ...r, verdict: 'met' };
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
   const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: withEngine(rules.filing?.machines) });
   if (!only && Array.isArray(r.lines) && !gapLookOf(outputs)) r = { ...r, lines: [...r.lines, ...[...proven].map(line => ({ line, ...(looks.has(line) ? { look: looks.get(line) } : {}) }))] };
