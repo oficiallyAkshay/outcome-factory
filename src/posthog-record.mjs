@@ -29,6 +29,7 @@ export function posthogFaults(p) {
   if (p.gap !== undefined && typeof p.gap !== 'string') bad.push('"gap" is one sentence');
   if (p.complete === false && !String(p.gap ?? '').trim()) bad.push('"gap" is needed when "complete" is false');
   for (const k of ['reports', 'installs', 'bad']) if (!count(p[k])) bad.push(`"${k}" is a count (a whole number, 0 or more)`);
+  for (const k of ['mixed', 'silent']) if (p[k] !== undefined && !count(p[k])) bad.push(`"${k}" is a count (a whole number, 0 or more) when given`);
   if (!Array.isArray(p.tickets)) bad.push('"tickets" is a list');
   else p.tickets.forEach((t, i) => {
     if (typeof t?.key !== 'string' || !t.key.trim()) bad.push(`tickets[${i}] needs a "key"`);
@@ -161,7 +162,8 @@ export function reportsParts(db, now = db.now()) {
   const latest = bodies.length ? Math.max(...bodies.map(b => time(b.to))) : null;
   const stale = latest !== null && now - latest > REPORTS_STALE_DAYS * 86_400_000;
   const bad = bodies.reduce((n, b) => n + (count(b.bad) ? b.bad : 0), 0);
-  return { bad, stale, missing, total: bad + (stale ? 1 : 0) + missing.length };
+  const sum = k => bodies.reduce((n, b) => n + (count(b[k]) ? b[k] : 0), 0);
+  return { bad, mixed: sum('mixed'), silent: sum('silent'), stale, missing, total: bad + (stale ? 1 : 0) + missing.length };
 }
 export const reportsNow = (db, now = db.now()) => reportsParts(db, now).total;
 // What faults --reports prints: the number alone on the first line, then one line for each reason that adds to it.
@@ -179,5 +181,6 @@ export function reportsLines(db, now = db.now(), repoInfo = null) {
 export function reportsDetail(db, now = db.now()) {
   const newest = new Map();
   for (const r of recordsAll(db)) newest.set(String(r.body.repo ?? '').trim().toLowerCase(), r.body);
-  return [...newest].map(([repo, b]) => `repo: ${repo} newest record ${Math.floor((now - time(b.to)) / 86_400_000)} days old, bad ${count(b.bad) ? b.bad : 0}, ${b.complete === true ? 'complete' : `incomplete (${b.gap ?? 'no gap given'})`}`);
+  const p = reportsParts(db, now);
+  return [`reports: ${p.bad} bad reports, ${p.mixed} mixed groups, ${p.silent} silent senders in the newest record of each repository`, ...[...newest].map(([repo, b]) => `repo: ${repo} newest record ${Math.floor((now - time(b.to)) / 86_400_000)} days old, bad ${count(b.bad) ? b.bad : 0}, ${b.complete === true ? 'complete' : `incomplete (${b.gap ?? 'no gap given'})`}`)];
 }
