@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { typeOfPage } from './pages.mjs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const gitRead = (cwd, args) => new Promise(ok => execFile('git', args, { cwd, timeout: 5000 }, (e, out) => ok(e ? null : String(out).trim() || null)));
 const STAMP = /^\d{14}$/;
@@ -70,11 +71,21 @@ export async function pressedPage({ served, releases = [], holdsMain }) {
 
 // The page pick of the job: the served page, or the newest release that holds main of the app repository (`chatPlant.pageRepo`, owner/name, default the app's own repository;
 // `false` sets nothing aside and the served page is pressed). Whether a commit holds main is asked of GitHub through the kernel: the commit is ahead of main or is main.
-export const PAGE_REPO = 'x/y';
+// The app repository when none is set: the owner of this engine's origin.
+export const defaultPageRepo = async () => {
+  const url = await gitRead(fileURLToPath(new URL('..', import.meta.url)), ['remote', 'get-url', 'origin']);
+  const owner = /github\.com[:/]([^/]+)\//.exec(url ?? '')?.[1];
+  return owner ? `${owner}/outcome-factory-${'web'}` : null;
+};
 export const holdsMainOf = (repo, kernel) => async commit => {
   try { return ['ahead', 'identical'].includes((await kernel.get(`repos/${repo}/compare/main...${commit}`, { timeout: 30_000 })).body?.status); } catch { return false; }
 };
-export const pagePick = (cfg, kernel, holdsMain = holdsMainOf(cfg?.chatPlant?.pageRepo || PAGE_REPO, kernel)) => async () => (cfg?.chatPlant?.pageRepo !== false ? pressedPage({ served: await servedPage(cfg.web), releases: await pageReleases(cfg.web), holdsMain }) : null);
+export const pagePick = (cfg, kernel, holdsMain = null) => async () => {
+  if (cfg?.chatPlant?.pageRepo === false) return null;
+  const repo = cfg?.chatPlant?.pageRepo || await defaultPageRepo();
+  if (!repo) return null;
+  return pressedPage({ served: await servedPage(cfg.web), releases: await pageReleases(cfg.web), holdsMain: holdsMain ?? holdsMainOf(repo, kernel) });
+};
 
 // A release is opened from a small server of its folder; what is not a file of it (the engine's routes) is sent on to the engine's own page address.
 export function serveRelease(dir, engine) {
