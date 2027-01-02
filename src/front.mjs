@@ -427,7 +427,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // engine's one thread: that thread is held for 1 s or more by a board pass at 4 or more jobs, and the save waited behind it (1004 ms failed, 1002 ms and
   // 1327 ms live at 7 jobs, 2027-01-01). The reader keeps the frame rules and the wait for a held write lock (src/layout.mjs). The engine is told after the answer,
   // so it sends the `layout` event on its stream; a reader that is down, silent or failing leaves the save to the engine as before.
-  const LAYOUT_SAVE = /^\/api\/streams\/([^/]+)\/layout\/[^/]+\/[^/]+$/, LAYOUT_READER_MS = 600;
+  const LAYOUT_SAVE = /^\/api\/streams\/([^/]+)\/layout\/[^/]+\/[^/]+$/, LAYOUT_READER_MS = 350;
   // A ticket-answer save is confirmed the same way (7,336 ms live at 7 jobs, 2027-01-01: it waited behind a pass on the engine's thread). The answer is one event
   // written by the reader's connection; the controller reads it from the database, so the engine needs no word after it.
   const ANSWER_SAVE = /^\/api\/tickets\/[^/]+\/answer$/;
@@ -436,9 +436,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const parts = [];
     req.on('data', c => parts.push(c));
     req.on('end', () => {
-      const data = Buffer.concat(parts), slot = slots[3]?.up ? slots[3] : slots.find(x => x.up);
+      const data = Buffer.concat(parts), order = [slots[3], ...slots].filter((x, i, all) => x?.up && all.indexOf(x) === i);
       const headers = { ...Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'content-length')), 'content-length': data.length };
-      let over = false;
+      let over = false, cap = null, at = 0;
       const viaEngine = () => {
         if (over) return; over = true; clearTimeout(cap); req.saveWhy ??= 'reader-fell-back';
         if (down()) return refuseAway(res, req);
@@ -447,23 +447,32 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         up.on('error', e => { failed(e); if (!res.headersSent) refuse(res, 502, 'engine away'); });
         up.end(data);
       };
-      const cap = setTimeout(() => { call.destroy(); viaEngine(); }, LAYOUT_READER_MS); cap.unref?.();
-      const call = request({ socketPath: slot.socket, path: req.url, method: req.method, headers, agent: readerAgent }, a => {
-        const out = [];
-        a.on('data', c => out.push(c));
-        a.on('error', viaEngine);
-        a.on('end', () => {
-          if (over) return;
-          if (a.statusCode >= 500) return viaEngine();
-          over = true; clearTimeout(cap);
-          const body = Buffer.concat(out);
-          res.writeHead(a.statusCode, { ...clean(a.headers), 'content-length': body.length, 'x-answered-by': 'front', 'x-saved-by': 'reader', ...awayHeaders() });
-          res.end(body);
-          if (a.statusCode === 200 && layout && !down()) sendToEngine('POST', `/api/streams/${layout[1]}/layout-saved`, {});
+      // Each reader thread gets LAYOUT_READER_MS, then the next one up is asked (the write is a set: the last one wins, so a second try changes nothing twice); the engine is asked only when none is left.
+      const tryReader = () => {
+        if (over) return;
+        const slot = order[at++];
+        if (!slot) return viaEngine();
+        let ended = false;
+        const next = () => { if (ended) return; ended = true; clearTimeout(cap); call.destroy(); tryReader(); };
+        cap = setTimeout(next, LAYOUT_READER_MS); cap.unref?.();
+        const call = request({ socketPath: slot.socket, path: req.url, method: req.method, headers, agent: readerAgent }, a => {
+          const out = [];
+          a.on('data', c => out.push(c));
+          a.on('error', next);
+          a.on('end', () => {
+            if (over || ended) return;
+            if (a.statusCode >= 500) return next();
+            over = ended = true; clearTimeout(cap);
+            const body = Buffer.concat(out);
+            res.writeHead(a.statusCode, { ...clean(a.headers), 'content-length': body.length, 'x-answered-by': 'front', 'x-saved-by': 'reader', ...awayHeaders() });
+            res.end(body);
+            if (a.statusCode === 200 && layout && !down()) sendToEngine('POST', `/api/streams/${layout[1]}/layout-saved`, {});
+          });
         });
-      });
-      call.on('error', viaEngine);
-      call.end(data);
+        call.on('error', next);
+        call.end(data);
+      };
+      tryReader();
     });
   };
 
@@ -703,8 +712,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         }
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h, at) => { keepSum(req.url, body, h, at); if (!kept.has(req.url)) keepRead(req.url, req.url, h, body); });
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
-        if ((req.method === 'PUT' || req.method === 'DELETE') && owner && !proxied && !req.headers.origin && LAYOUT_SAVE.test(p) && slots.some(x => x.up)) return layoutSave(req, res, p);
-        if (req.method === 'POST' && owner && !proxied && !req.headers.origin && ANSWER_SAVE.test(p) && slots.some(x => x.up)) return layoutSave(req, res, p);
+        if ((req.method === 'PUT' || req.method === 'DELETE') && owner && !proxied && LAYOUT_SAVE.test(p) && slots.some(x => x.up)) return layoutSave(req, res, p);
+        if (req.method === 'POST' && owner && !proxied && ANSWER_SAVE.test(p) && slots.some(x => x.up)) return layoutSave(req, res, p);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
           if (down()) return refuseAway(res, req);
