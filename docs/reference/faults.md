@@ -86,3 +86,5 @@ The three counts each print one number and read the store only. They exit with a
 | `faults --stayed-gone` | The newest good cases in a row. One case for each fault ticket, from the first record with `complete: true` whose `fixes` entry for it has `ran` of 1 or more. `returned` 0 is good, more is a miss. A fix with `ran` 0 in every record is no case. |
 
 The engine files that audit itself: each pass, a listed repository with no record, or a newest record older than 6 days, and no open audit of it, gets one audit ticket (`src/posthog-audit.mjs`).
+
+An audit ticket held by a blocker that is not done reads nothing, so it does not keep a repository from a new audit: the engine files one that can run, and that one holds the next pass off.
