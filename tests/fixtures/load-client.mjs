@@ -30,7 +30,8 @@ const call = (route, method, path, body) => new Promise(ok => {
   const start = performance.now();
   let by = '';
   const done = r => { samples.push([route, Math.round(start - t0), Math.round((performance.now() - start) * 10) / 10, by]); ok(r); };
-  const q = request(base + path, { agent, method, headers }, r => {
+  // A browser page sends an Origin header on every save (a same-origin PUT, DELETE or POST has one), as the app window does.
+  const q = request(base + path, { agent, method, headers: method === 'GET' ? headers : { ...headers, origin: new URL(base).origin } }, r => {
     by = r.headers['x-read-by'] ?? '';
     r.resume();
     r.on('end', () => done(Number(r.headers['x-total-count'] ?? 0)));
@@ -46,6 +47,17 @@ const stopAt = t0 + Number(windowMs);
 // of 3 windows in a row on Linux, 3 times in 7 days: the second slowest of the 100 reads, over the limit every time.
 const every = (ms, fn, at = 0) => { const run = async () => { if (performance.now() < stopAt) await fn(); }; setTimeout(() => { const t = setInterval(run, ms); setTimeout(() => clearInterval(t), Math.max(0, Number(windowMs) - at)); run(); }, at); };
 let saves = 0;
+
+// OF_LOAD_LAYOUT_SAVES=n: only n layout saves, one after the other (120 ms apart, as a hand moves a card), while the engine runs its passes
+// and the jobs write (tests/layout-saves-live-load.test.mjs).
+const only = Number(process.env.OF_LOAD_LAYOUT_SAVES || 0);
+if (only) {
+  for (let i = 0; i < only; i++) {
+    await call('PUT /api/streams/:id/layout/:kind/:item', 'PUT', '/api/streams/m/layout/notes/n1', JSON.stringify({ w: 200 + (i % 40), h: 80, text: 'a note' }));
+    await new Promise(r => setTimeout(r, 120));
+  }
+  console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0);
+}
 
 every(100, () => call('GET /api/version', 'GET', '/api/version'));
 every(3000, async () => {
