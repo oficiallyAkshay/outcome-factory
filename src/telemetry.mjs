@@ -69,6 +69,8 @@ const testBuild = () => Boolean(process.env.NODE_TEST_CONTEXT) || process.env.OF
 export function buildEvent(name, props = {}, { installId, version = PKG_VERSION, os = process.versions.node, isTest = testBuild(), at = new Date() } = {}) {
   const ev = Object.hasOwn(ALLOWLIST.events, name) ? ALLOWLIST.events[name] : notListed(name);
   if (typeof installId !== 'string' || !UUID.test(installId)) refuse('install id', 'is not a random install id');
+  // An engine fault names the cause of its kind or of its code: the word unknown is never sent (src/faults.mjs gives a fault with no known code its kind's row).
+  if (name === 'engine_fault' && props.cause === 'unknown') refuse(`${name}.cause`, 'is unknown: name the cause of the kind');
   const properties = check({ type: 'group', fields: ev.fields }, props, name);
   check(ALLOWLIST.common.app_version, version, 'app_version');
   check(ALLOWLIST.common.os_version, os, 'os_version');
