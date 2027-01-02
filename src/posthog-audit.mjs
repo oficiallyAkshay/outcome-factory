@@ -25,6 +25,7 @@ export function owed(db, repoInfo, now = db.now()) {
 
 const bodyOf = key => [`Read PostHog for the repository ${key}: the fault reports its engine sent, and whether each fix held. Start from the "PostHog from" time you are given, and end now.`,
   'Give the "posthog" object in your done RESULT line (docs/reference/faults.md, "The PostHog record of an audit"): repo, from, to, complete, reports, installs, bad, tickets and fixes. The engine keeps it as the record that `outcome-factory faults --reports` reads.',
+  'This audit has one part: the read of PostHog. It has no screen, no look and no page to open, so list no part that needs a browser.',
   AUDIT_SHAPE].join('\n\n');
 
 // File one audit ticket for each repository owed one. ctx: { db, tracker, repoInfo, into: cfg.filing.alarms, now }. Returns the ids filed.

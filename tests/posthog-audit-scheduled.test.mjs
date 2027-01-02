@@ -49,3 +49,10 @@ test('faults --reports --list names a counted repository the board does not hold
   assert.ok(!lines.some(l => l.includes('matches ' + O + '/outcome-factory\n')));
   assert.equal(lines[0], '2', 'the number is unchanged');
 });
+
+test('the audit body names one part, the read of PostHog, and no screen part', async () => {
+  const db = open(':memory:', { now: () => T0 }), t = tracker();
+  await fileAudits({ db, tracker: t, repoInfo });
+  assert.match(t.calls[0].body, /one part: the read of PostHog/);
+  assert.doesNotMatch(t.calls[0].body, /main view|product look/i);
+});

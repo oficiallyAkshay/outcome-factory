@@ -492,6 +492,13 @@ test('auditWhole: a part only another machine can run goes back to end blocked w
   assert.match(a.back.text, /blocked/);
 });
 
+test('auditWhole: a done PostHog audit with a valid record passes though a part lacks a browser', async () => {
+  const posthog = { repo: 'acme/engine', from: '2026-12-01T00:00:00Z', to: '2026-12-08T00:00:00Z', complete: true, reports: 0, installs: 0, bad: 0, tickets: [], fixes: [] };
+  const parts = [{ part: 'read PostHog', ran: 'read it' }, { part: 'look at the product', notRun: true, lacks: 'signed-in-browser' }];
+  assert.deepEqual(await entry('auditWhole')(auditRun({ ...WHOLE, parts, posthog }).c), GO);
+  assert.match((await entry('auditWhole')(auditRun({ ...WHOLE, parts, posthog: { ...posthog, reports: -1 } }).c)).back.text, /blocked/);
+});
+
 test('auditWhole: the review step of an audit ticket owes no skill and no parts (repeated-shape fault)', async () => {
   const m = auditRun({});
   m.c.runbook = { id: 'review', steps: [m.c.step] };
