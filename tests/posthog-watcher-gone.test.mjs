@@ -124,3 +124,17 @@ test('faults --reports prints one number a proof can read; --list adds the parts
   assert.ok(listed.length > 1);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('faults --reports on a database that does not exist prints nothing and exits 1, never the 2 of an empty board', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { writeFileSync, existsSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'reports-none-'));
+  const cfg = join(dir, 'of.json');
+  writeFileSync(cfg, JSON.stringify({ db: 'missing.db' }));
+  const r = spawnSync(process.execPath, ['--no-warnings', 'bin/of.mjs', 'faults', '--reports', '--config', cfg], { encoding: 'utf8', cwd: ROOT });
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /no database at/);
+  assert.equal(existsSync(join(dir, 'missing.db')), false, 'the check creates no database');
+  rmSync(dir, { recursive: true, force: true });
+});

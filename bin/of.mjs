@@ -1523,7 +1523,7 @@ const commands = {
   async faults() {
     for (const [flag, count] of [['audit-reads', auditReads], ['root-tickets', rootTickets], ['stayed-gone', stayedGone], ['fixes-held', fixesStayedGone]]) if (o[flag]) { const cfg = loadConfig(o.config), db = open(cfg.db); try { return console.log(count(db)); } finally { db.close(); } } // src/posthog-record.mjs
     const hours = o.hours === undefined ? 24 : Number(o.hours);
-    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { const out = reportsLines(db, undefined, cfg.adapters?.repos ?? null); console.log((o.list ? [...out, ...reportsDetail(db), ...auditHolds(db, cfg.adapters?.repos ?? null)] : out.slice(0, 1)).join('\n')); } finally { db.close(); } return; }
+    if (o.reports) { const cfg = loadConfig(o.config); if (cfg.db !== ':memory:' && !existsSync(cfg.db)) { console.error(`faults --reports: no database at ${cfg.db}; an empty board would read 2 (no record yet for each listed repository), so nothing is printed`); process.exitCode = 1; return; } const db = open(cfg.db); try { const out = reportsLines(db, undefined, cfg.adapters?.repos ?? null); console.log((o.list ? [...out, ...reportsDetail(db), ...auditHolds(db, cfg.adapters?.repos ?? null)] : out.slice(0, 1)).join('\n')); } finally { db.close(); } return; }
     if (!(o.untyped || o.unknown) || !(hours > 0)) return usageError(usageOf(['faults']));
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }
