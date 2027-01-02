@@ -5,7 +5,7 @@ import { ALLOWLIST, buildEvent } from '../src/telemetry.mjs';
 import { createFaults, faultProps } from '../src/faults.mjs';
 
 const opts = { installId: '3f1c2a9e-6b7d-4c1e-9a2f-0e8d7c6b5a41', version: '0.3.0', os: '22.13.0', isTest: true };
-const ok = { kind: 'stuck', file: 'src/git.mjs', line: 4, function: 'pushBranch', place: 'src/git.mjs:stuck', origin: 'ours' };
+const ok = { kind: 'stuck', file: 'src/git.mjs', line: 4, function: 'pushBranch', place: 'src/git.mjs:stuck', origin: 'ours', cause: 'stuck' };
 
 test('a fault event with a field outside its list is refused', () => {
   assert.doesNotThrow(() => buildEvent('engine_fault', ok, opts));
