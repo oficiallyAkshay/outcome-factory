@@ -56,3 +56,15 @@ test('the audit body names one part, the read of PostHog, and no screen part', a
   assert.match(t.calls[0].body, /one part: the read of PostHog/);
   assert.doesNotMatch(t.calls[0].body, /main view|product look/i);
 });
+
+test('an audit that closed today with no record is followed by a new one under a new key, not by its own closed ticket', async () => {
+  const db = open(':memory:', { now: () => T0 }), keys = [];
+  const t = { name: 'local', create: async a => { keys.push(a.key); return { id: `B-${keys.length}`, source: 'local', title: a.title }; } };
+  const info = { engine: repoInfo.engine };
+  const [first] = await fileAudits({ db, tracker: t, repoInfo: info });
+  db.upsertTicket({ title: titleOf('engine'), blockers: [], job: 'audit', id: first, source: 'local', intent: 'closed' }, { by: 'engine' });
+  assert.deepEqual(owed(db, info).map(o => o.key), ['engine'], 'a closed audit with no record leaves the repository owed');
+  const [second] = await fileAudits({ db, tracker: t, repoInfo: info });
+  assert.notEqual(second, first);
+  assert.equal(new Set(keys).size, 2, 'the second filing carries its own key');
+});
