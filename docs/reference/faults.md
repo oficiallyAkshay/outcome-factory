@@ -73,7 +73,7 @@ A fault that returns files a new fix ticket by the normal path. The done fix sta
 
 An audit that reads PostHog gives a `posthog` object in its done RESULT line. The engine keeps it whole as one entry on the audit ticket, keyed by ticket and run. An object with a missing or wrong-typed field goes back to the audit once with the fault, as a bad `parts` list does. The record is stored under the GitHub name of the ticket's repository, whether the audit gave its board key or its GitHub name; a `repo` that names another repository goes back the same way. The object holds counts, versions, fingerprints and ticket ids only.
 
-An audit of a listed repository that gives no `posthog` object keeps a record with `complete: false` and the gap "the audit gave no read", even when it is the first, so the count stops reading "no record yet".
+An audit of a listed repository that gives no `posthog` object is sent back once for it; a second result with none keeps a record with `complete: false` and the gap "the audit gave no read", even when it is the first, so the count stops reading "no record yet".
 
 The first prompt of an audit of a repository that is on the list below, or that has a record, adds `PostHog from:` (the `to` of its newest complete record; before the first one, 2026-12-23T16:46:00Z for the two listed repositories) and one row for each done fault ticket of its records: id, fingerprints, merge commit. The audit reads fixes from those rows only. A record whose `from` is later than the `PostHog from` given is stored with `complete: false` and the gap "the read started late". An audit of a repository with an earlier record that gives no `posthog` object keeps a record with `complete: false` and the gap "the audit gave no read".
 
