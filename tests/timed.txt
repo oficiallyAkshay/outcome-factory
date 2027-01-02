@@ -7,6 +7,7 @@ tests/tick-live-board-budget.test.mjs # one tick on 3,200 tickets reads under 19
 tests/stop-update.test.mjs # a stop while the timed update runs
 tests/load-live-board.test.mjs # the window of a 6,400-ticket board with 8 jobs writing waits within 5 loops at the slowest 1 in 100 (on macOS it only reports)
 tests/layout-saves-live-load.test.mjs # 100 layout saves with an Origin header on the 6,400-ticket board with 8 jobs: 99 of 100 confirmed within 1 s (on macOS it only reports)
+tests/all-saves-live-load.test.mjs # every save route (answer, layout, lane, settings) on the 6,400-ticket board with 8 jobs: at most 1 of 40 over 1 s (on macOS it only reports)
 tests/load-board-cleanup.test.mjs # a real engine, front and client start and must all end when the load run is cut
 tests/page-loads.test.mjs # a real Chrome loads planted pages and plays a video on a clock
 tests/cell-receiver.test.mjs # a real receiver frees its port and keeps its job on a clock
