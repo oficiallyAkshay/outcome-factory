@@ -50,3 +50,18 @@ test('reads go to the engine while the reader is off and to the reader when it i
     assert.equal(b.headers['x-read-by'], 'reader');
   } finally { await r.stop(); }
 });
+
+test('with the reader on, tickets, a ticket, stats and questions are answered by the reader or a kept copy, never the engine', async () => {
+  const r = await rig();
+  try {
+    r.db.upsertTicket({ id: 'RT-1', source: 'trial', title: 'One', job: 'build' });
+    const paths = ['/api/tickets?limit=50&offset=0', '/api/tickets/RT-1', '/api/stats', '/api/questions?state=open&limit=50'];
+    for (const p of paths) await call(r.fro, p); // the first read of a route may be the engine's
+    await wait(300);
+    for (const p of paths) {
+      const a = await call(r.fro, p);
+      assert.equal(a.status, 200, p);
+      assert.notEqual(a.headers['x-read-by'], 'engine', `${p} answered by ${a.headers['x-read-by']}`);
+    }
+  } finally { await r.stop(); }
+});
