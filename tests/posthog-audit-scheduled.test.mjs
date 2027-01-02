@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { fileAudits, owed, titleOf } from '../src/posthog-audit.mjs';
+import { fileAudits, owed, titleOf, auditHolds } from '../src/posthog-audit.mjs';
 import { keepPosthog, reportsNow, recordsOfRepo } from '../src/posthog-record.mjs';
 import { COUNTED_REPOS as COUNTED_FOR_OWNER } from '../src/posthog-record.mjs';
 const O = COUNTED_FOR_OWNER[0].split('/')[0]; // the owner's name on GitHub
@@ -67,4 +67,13 @@ test('an audit that closed today with no record is followed by a new one under a
   const [second] = await fileAudits({ db, tracker: t, repoInfo: info });
   assert.notEqual(second, first);
   assert.equal(new Set(keys).size, 2, 'the second filing carries its own key');
+});
+
+test('faults --reports --list names the open audit of a repository with no record and what holds it', () => {
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'FIX-1', source: 'local', job: 'build', intent: 'open', title: 'Fix the fault' });
+  db.upsertTicket({ id: 'AUD-1', source: 'local', job: 'audit', intent: 'open', title: titleOf('mac'), blockers: ['FIX-1'] });
+  const lines = auditHolds(db, repoInfo);
+  assert.equal(lines[0], `audit: ${O}/outcome-factory has no record and no open audit`);
+  assert.match(lines[1], /^audit: .+ has no record; AUD-1 is \w+, held by FIX-1$/);
 });
