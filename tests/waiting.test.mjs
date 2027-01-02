@@ -187,3 +187,9 @@ test('an open run of the removed waiting job, left by an older engine, ends clea
     assert.ok(!['running', 'waiting', 'interrupted', 'cancelling'].includes(r.state), `${state}: the old run is ended, not ${r.state}`);
   }
 });
+
+test('the names the waits are kept under are declared', async () => {
+  const { ownerOfKey, checkFamilies } = await import('../src/db.mjs');
+  for (const name of ['waiting:ans:G', 'waiting:model:G']) assert.equal(ownerOfKey(name)?.owner, 'src/waiting.mjs', name);
+  checkFamilies();
+});
