@@ -102,3 +102,24 @@ test('a Chrome that dies at its first start is started again and the press goes 
     assert.deepEqual([p.drive, p.result], [undefined, 'loaded']);
   } finally { w.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a planted press at the graph opens the question box before it finds the Open page control', { skip: !chrome && 'no Chrome here' }, async () => {
+  const w = await rig();
+  const html = APP.replace(`<div data-ticket="${PLANTED_TICKET}"><a data-open-page id="b" href="#">Open page</a></div>`,
+    `<div id="box"></div><span data-node="${PLANTED_TICKET}" id="n">node</span><script>document.getElementById('n').onclick = () => { document.getElementById('box').innerHTML = '<div data-ticket="${PLANTED_TICKET}"><a data-open-page id="b" href="#">Open page</a></div>'; document.getElementById('b').onclick = window.press; };</script>`)
+    .replace("document.getElementById('b').onclick = async e =>", "window.press = async e =>");
+  const app = createServer((req, res) => {
+    if (req.url === '/late.js') { res.setHeader('content-type', 'text/javascript'); return res.end(''); }
+    if (!req.url.startsWith('/api/')) { res.setHeader('content-type', 'text/html'); return res.end(html); }
+    const { origin, referer, ...headers } = req.headers;
+    const up = request({ host: '127.0.0.1', port: w.port, path: req.url, method: req.method, headers: { ...headers, host: `127.0.0.1:${w.port}` } }, r => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+    req.pipe(up);
+  }).listen(0, '127.0.0.1');
+  await new Promise(r => app.once('listening', r));
+  try {
+    const appUrl = `http://127.0.0.1:${app.address().port}`;
+    const r = await plantedPress(w.db, { drive: a => driveBrowser({ ...a, place: 'graph' }, { appUrl, places: { needs: '/', graph: '/', sheet: '/' }, chrome, timeoutMs: 15_000 }) });
+    assert.equal(r.presses, 1);
+    assert.equal(pressesOf(w.db).at(-1).result, 'loaded', JSON.stringify(pressesOf(w.db)));
+  } finally { w.close(); app.close(); }
+});
