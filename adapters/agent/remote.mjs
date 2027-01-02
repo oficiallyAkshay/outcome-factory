@@ -34,7 +34,6 @@ import { burstOf, CELL_CLIENT, addressOf, takesAddress, cellCmd } from '../../sr
 import { hasOf, repoNeedsOf, lacking, PLACES, BROWSER_NEED } from '../../src/needs.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
-import { alive } from '../../src/proc-start.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = the host's place mark (adapters/hosts.mjs): the run's agent steps go to the other machine
 export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how many times in a row the rule files of its step could not be built (./cli.mjs)
@@ -325,17 +324,16 @@ export async function hiddenPictures(git, dir) {
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot
 // be caught) while the command still waits, it ends the command and cancels the job on the other machine.
-const GUARD = `const alive = ${alive};
-const [job, client, file, ...cmd] = process.argv.slice(1);
-setInterval(() => {
-  if (!alive(Number(client))) process.exit();
-  if (alive(Number(job))) return;
-  try { process.kill(-Number(client), 'SIGKILL'); } catch {}
-  let id = ''; try { id = require('node:fs').readFileSync(file, 'utf8').trim(); } catch {}
-  if (id) require('node:child_process').spawnSync(cmd[0], [...cmd.slice(1), 'cancel', id], { stdio: 'ignore', timeout: 120000 });
-  try { require('node:fs').rmSync(require('node:path').dirname(file), { recursive: true, force: true }); } catch {}
-  process.exit();
-}, 1000);`;
+// A shell, never a second node process (a node process holds about 50 MB before it does anything, a shell about 1 MB). Its text is one
+// line, so `ps` lists it whole; its `$0` (GUARD_MARK) names it for `outcome-factory memory`.
+export const GUARD_MARK = 'of-remote-guard';
+export const GUARD = [
+  'job=$1; client=$2; file=$3; shift 3',
+  'while kill -0 "$job" 2>/dev/null; do kill -0 "$client" 2>/dev/null || exit 0; sleep 1; done',
+  'kill -9 "-$client" 2>/dev/null',
+  'id=$(cat "$file" 2>/dev/null)',
+  'if [ -n "$id" ]; then "$@" cancel "$id" </dev/null >/dev/null 2>&1 & c=$!; (sleep 120; kill -9 "$c" 2>/dev/null) >/dev/null 2>&1 & w=$!; wait "$c" 2>/dev/null; kill "$w" 2>/dev/null; fi',
+  'rm -rf "${file%/*}"; exit 0'].join('; ');
 
 // One agent step on the other machine. Resolves with the answer text. Rejects with `remoteDown` when the job was not taken (the
 // step may run anywhere), `aborted` or `timedOut` when it was stopped here (the job there is cancelled), else with the fault:
@@ -450,7 +448,7 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     const ownGuard = () => {
       if (settled) return;
       try {
-        guard = spawner(process.execPath, ['-e', GUARD, String(process.pid), String(child.pid), idFile, ...cmd], { env: clean, stdio: 'ignore', detached: true });
+        guard = spawner('/bin/sh', ['-c', GUARD, GUARD_MARK, String(process.pid), String(child.pid), idFile, ...cmd], { env: clean, stdio: 'ignore', detached: true });
         guard.on('error', () => {}); guard.unref();
       } catch {}
     };
