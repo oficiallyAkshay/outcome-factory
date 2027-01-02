@@ -56,7 +56,7 @@ export const TIMED = 'tests/timed.txt';
 // The files of that list that only measure the engine's speed, which is one code on every system. With OF_SKIP_SPEED=1 a run of the whole
 // suite leaves them out: the gate sets it for a pull request's macOS shards, where they took about 45 seconds of 4 minutes. Linux runs them on
 // every pull request, and a file named by hand always runs.
-export const SPEED = ['tests/serve-idle-clients.test.mjs', 'tests/serve-idle-live.test.mjs', 'tests/tick-live-board-budget.test.mjs', 'tests/load-live-board.test.mjs', 'tests/layout-saves-live-load.test.mjs'];
+export const SPEED = ['tests/serve-idle-clients.test.mjs', 'tests/serve-idle-live.test.mjs', 'tests/tick-live-board-budget.test.mjs', 'tests/load-live-board.test.mjs', 'tests/layout-saves-live-load.test.mjs', 'tests/all-saves-live-load.test.mjs'];
 export const withoutSpeed = (files, env = process.env) => (env.OF_SKIP_SPEED === '1' ? files.filter(f => !SPEED.includes(f)) : files);
 
 // The files of an isolated list: one path a line, with an optional "# why" after it.
