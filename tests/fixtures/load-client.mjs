@@ -59,6 +59,25 @@ if (only) {
   console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0);
 }
 
+// OF_LOAD_ALL_SAVES=n: n rounds of the four save routes of the window (an answer, a layout card, a lane, the settings), one after the other, while the engine
+// runs its passes and the jobs write (tests/all-saves-live-load.test.mjs).
+const rounds = Number(process.env.OF_LOAD_ALL_SAVES || 0);
+if (rounds) {
+  const lane = await new Promise(ok => { const q = request(base + '/api/lanes', { agent, headers }, r => { const p = []; r.on('data', c => p.push(c)); r.on('end', () => { try { const b = JSON.parse(Buffer.concat(p).toString()); ok((b.lanes ?? [])[0]?.id ?? 'main'); } catch { ok('main'); } }); r.on('error', () => ok('main')); }); q.on('error', () => ok('main')); q.end(); });
+  const pause = () => new Promise(r => setTimeout(r, 120));
+  for (let i = 0; i < rounds; i++) {
+    if (asked[i]) await call('POST /api/tickets/:id/answer', 'POST', `/api/tickets/${asked[i]}/answer`, JSON.stringify({ round: 1, text: `answer ${i}` }));
+    await pause();
+    await call('PUT /api/streams/:id/layout/:kind/:item', 'PUT', '/api/streams/m/layout/notes/n1', JSON.stringify({ w: 200 + (i % 40), h: 80, text: 'a note' }));
+    await pause();
+    await call('POST /api/lanes/:id', 'POST', `/api/lanes/${encodeURIComponent(lane)}`, JSON.stringify({ mode: 'live' }));
+    await pause();
+    await call('POST /api/config', 'POST', '/api/config', JSON.stringify({ paused: false }));
+    await pause();
+  }
+  console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0);
+}
+
 every(100, () => call('GET /api/version', 'GET', '/api/version'));
 every(3000, async () => {
   const pages = (async () => { for (let off = 0; ; off += 500) { const total = await call('GET /api/tickets (500)', 'GET', `/api/tickets?limit=500&offset=${off}`); if (!total || off + 500 >= total) break; } })();
