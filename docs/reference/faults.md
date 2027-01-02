@@ -55,6 +55,10 @@ A pass is a completed run of the broken step, on any ticket, on a version that h
 
 `faults --reports` prints one number: the bad fault reports the audits found. The goal is 0. A proof reads that number, so it prints nothing else; `faults --reports --list` adds one line after it for each part that adds to it. It is the sum of `bad` of the newest PostHog record of each repository (see "The PostHog record of an audit"), plus 1 when the newest record of all is older than 8 days, plus 1 for each of `outcome-factory` and the Mac app's repository, both of the owner's GitHub account that has no record yet. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
 
+With `--list`, one `repo:` line more for each repository that has a record names its newest record's age, its `bad` count and whether the read was complete, so the part that keeps the count above 0 shows on the engine.
+
+For each listed repository with no record, an `audit:` line names the open audit ticket that should make one, its stage and the open tickets that hold it, or says there is no open audit.
+
 | Part | Adds |
 | --- | --- |
 | Bad reports | The `bad` count of the newest record of each repository. |

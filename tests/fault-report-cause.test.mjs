@@ -90,7 +90,8 @@ test('the crash marker keeps the error words and the origin, never the message',
 
 test('the allowlist refuses an engine_fault or app_fault with a field or a word that is not listed', () => {
   for (const [ev, base] of [['engine_fault', { kind: 'loop', cause: 'loop' }], ['app_fault', { kind: 'crash', cause: 'unknown' }]]) {
-    assert.doesNotThrow(() => buildEvent(ev, { ...base, cause: 'unknown', origin: 'none' }, opts), ev);
+    if (ev === 'engine_fault') assert.throws(() => buildEvent(ev, { ...base, cause: 'unknown', origin: 'none' }, opts), /unknown/);
+    else assert.doesNotThrow(() => buildEvent(ev, { ...base, cause: 'unknown', origin: 'none' }, opts), ev);
     for (const bad of [{ cause: 'made up reason' }, { cause: 'not-a-code' }, { origin: 'elsewhere' }, { error_name: 'jos-error' }, { error_code: 'e_private' }, { message: PRIVATE }, { stack: 'at x' }, { path: 'a/b' }]) {
       assert.throws(() => buildEvent(ev, { ...base, ...bad }, opts), /allowlist|refused/, `${ev} ${JSON.stringify(bad)}`);
     }

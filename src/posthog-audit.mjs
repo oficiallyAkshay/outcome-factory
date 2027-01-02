@@ -35,10 +35,28 @@ export async function fileAudits(ctx) {
   const head = into?.under && db.ticket(into.under), under = head && !ended(head) ? into.under : null;
   const day = new Date(db.now()).toISOString().slice(0, 10);
   for (const { key } of owed(db, repoInfo, db.now())) {
-    const title = titleOf(key), body = bodyOf(key), roles = [ENGINE_ROLE];
-    const { refused: _r, unmapped: _u, stage: _s, ...m } = await tracker.create({ title, body, parent: under, repo: key, job: 'audit', roles, key: `posthog-audit:${key}:${day}` });
+    // The tracker keeps one ticket for one key. An audit that closed the same day with no record left its key taken, so a second audit the
+    // same day got that closed ticket back and none ever ran: the count of earlier audits of this repository ends the key.
+    const title = titleOf(key), body = bodyOf(key), roles = [ENGINE_ROLE], round = db.tickets().filter(t => t.title === title).length;
+    const { refused: _r, unmapped: _u, stage: _s, ...m } = await tracker.create({ title, body, parent: under, repo: key, job: 'audit', roles, key: `posthog-audit:${key}:${day}${round ? `:${round}` : ''}` });
     if (!db.ticket(m.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: 'audit', ...m, roles, source: tracker.name ?? m.source }, { by: 'engine' });
     made.push(m.id);
   }
   return made;
+}
+
+// `faults --reports --list`: for each counted repository with no record, the open audit ticket that should make one and why it does not
+// run (a blocker, or its stage), so a count held at "no record yet" names what holds it. Reads the board only.
+export function auditHolds(db, repoInfo) {
+  const lines = [];
+  for (const { key, github } of countedKeys(repoInfo)) {
+    if (recordsOfRepo(db, github).length) continue;
+    const open = db.tickets().filter(t => t.title === titleOf(key) && !ended(t));
+    if (!open.length) { lines.push(`audit: ${github} has no record and no open audit`); continue; }
+    for (const t of open) {
+      const held = (t.blockers ?? []).filter(id => { const b = db.ticket(id); return b && !ended(b); });
+      lines.push(`audit: ${github} has no record; ${t.id} is ${t.stage ?? 'open'}${held.length ? `, held by ${held.join(', ')}` : ''}`);
+    }
+  }
+  return lines;
 }
