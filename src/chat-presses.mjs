@@ -127,12 +127,14 @@ export function chatOpens(db, now = db.now()) {
     else if (verdict === 'good') { count++; good.push(p); }
   }
   // A planted press that failed for want of a browser: one line of its own, with the newest cause.
-  const browser = presses.filter(p => p.planted && p.end?.outcome === 'failed' && /puppeteer-core is not installed|no Chrome found/.test(p.end.reason ?? '')).pop();
+  // A cause counts only until a later planted press got past it: a browser missing in December is no cause of a press that ran in January.
+  const failedBy = re => { const all = presses.filter(p => p.planted), hit = all.filter(p => p.end?.outcome === 'failed' && re.test(p.end.reason ?? '')).pop(); return hit && !all.some(p => p.at > hit.at && !re.test(p.end?.reason ?? '')) ? hit : undefined; };
+  const browser = failedBy(/puppeteer-core is not installed|no Chrome found/);
   if (browser) why.unshift(`missing: the press browser: ${browser.end.reason}`);
   // No planted press at all, or the app did not answer: one line of its own, so the cause is named and not left to guess.
   const planted = presses.filter(p => p.planted);
   if (!planted.length) why.unshift('missing: no planted press has run yet: the hourly chatPlant job starts 90 seconds after the engine starts, so check the engine log for "planted chat press"');
-  const silent = planted.filter(p => p.end?.outcome === 'failed' && /ERR_CONNECTION|ECONNREFUSED|net::ERR|Navigation timeout|chatPlant\.url is not set/.test(p.end.reason ?? '')).pop();
+  const silent = failedBy(/ERR_CONNECTION|ECONNREFUSED|net::ERR|Navigation timeout|chatPlant\.url is not set/);
   if (silent) why.unshift(`missing: the app did not answer the press: ${silent.end.reason}`);
   // The rule that last set the count back to 0, with the press behind it; and the slow press after it that keeps the count from rising.
   if (last) why.unshift(`last reset: ${last.rule}: ${last.record}`);
