@@ -93,7 +93,7 @@ export function serveRelease(dir, engine) {
     const server = createServer(async (req, res) => {
       const path = decodeURIComponent((req.url || '/').split('?')[0]), file = join(dir, path === '/' ? 'index.html' : path);
       if (!file.startsWith(dir) || !existsSync(file) || path.startsWith('/api/')) {
-        try { const r = await fetch(engine + req.url, { method: req.method, headers: { accept: req.headers.accept ?? '*/*' } }); res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'text/plain' }); return res.end(Buffer.from(await r.arrayBuffer())); } catch { res.writeHead(502); return res.end(); }
+        try { const r = await fetch(engine + req.url, { method: req.method, headers: { accept: req.headers.accept ?? '*/*', ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) } }); res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'text/plain' }); return res.end(Buffer.from(await r.arrayBuffer())); } catch { res.writeHead(502); return res.end(); }
       }
       res.writeHead(200, { 'content-type': typeOfPage(file) }); res.end(readFileSync(file));
     });
