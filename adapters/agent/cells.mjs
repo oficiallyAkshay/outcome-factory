@@ -34,6 +34,14 @@ const MUST_HERE_RULES = [
   ['needs-this-machine', /needs[- ]this[- ]machine/i],
 ];
 export const needsHere = why => { const t = String(why ?? ''); return MUST_HERE_RULES.find(([, re]) => re.test(t))?.[0] ?? null; };
+// A run that fell here holding work no other place can take over: its branch was rewritten (a force push that no job service makes), or a
+// job stopped at its limit left the edits it had not committed in this worktree only. The run goes on here and is no skip; the ticket's
+// next run is placed as any other (no pin). Read from the reason the run fell with, so a record made before this rule is read the same way.
+const HELD_HERE_RULES = [
+  ['rewrite-needs-force-push', why => why === REWRITE_WHY],
+  ['work-held-here', why => /this worktree holds the commits it made and, (?:with no commit|in the commit it made after them), the edits it had not committed/.test(why)],
+];
+export const heldHere = why => { const t = String(why ?? ''); return HELD_HERE_RULES.find(([, f]) => f(t))?.[0] ?? null; };
 export const MUST_HERE_TTL_MS = 6 * 3_600_000;
 export const MUST_HERE = 'musthere:'; // musthere:<ticket id> = { reason, at }: the ticket's branch needs this machine, whatever run is next
 // A remote attempt that ended blocked on a need only this machine has (THIS_MAC_NEEDS) that no remote place has pins the step here.

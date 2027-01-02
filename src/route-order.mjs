@@ -4,7 +4,7 @@
 // in the order could have hosted it.
 import { ROUTE_ORDER, needsHere } from './place.mjs';
 import { farKey, cellsKey, homeKey } from '../adapters/hosts.mjs';
-import { failedAt, isLaunchFault, mustHereOf } from '../adapters/agent/cells.mjs';
+import { failedAt, isLaunchFault, mustHereOf, heldHere } from '../adapters/agent/cells.mjs';
 import { DOWN } from '../adapters/agent/remote.mjs';
 import { farHas } from './sheets.mjs';
 import { kindNeeds } from './job-kinds.mjs';
@@ -58,7 +58,7 @@ export function noteFall(db, { run, ticket, step, remote }) {
 }
 // The runs that fell to this Mac with no need of it, the first row of each.
 // A run with one row that needs this Mac is listed as must-run-here and not counted.
-const fallen = (db, hours) => { const rows = db.fallRows(hours), seen = new Set(); return rows.filter(r => !seen.has(r.run) && seen.add(r.run)).map(r => ({ ...r, must: rows.some(x => x.run === r.run && x.must) })); };
+const fallen = (db, hours) => { const rows = db.fallRows(hours), seen = new Set(); return rows.filter(r => !seen.has(r.run) && seen.add(r.run)).map(r => ({ ...r, must: rows.some(x => x.run === r.run && x.must) || !!heldHere(r.why) })); };
 
 // The skips among the records of the last `hours` hours.
 export const routeSkips = (db, hours) => counted(db, hours).length;
@@ -89,7 +89,7 @@ export function hereList(db, hours, remote) {
     return { run: r.run, job: db.run(r.run)?.job ?? '-', machine: r.took, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`), seen: JSON.parse(r.seen || '{}'), ...(must ? { must } : {}) };
   });
   const listed = new Set(skips.map(x => x.run));
-  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => { const byKind = mustByKind(db, r.run, remote); return { run: r.run, job: db.run(r.run)?.job ?? '-', machine: homeKey(), ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why, seen: {}, ...(r.must || byKind ? { must: (r.must ? needsHere(r.why) : null) ?? byKind ?? 'needs-this-machine' } : {}) }; })];
+  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => { const byKind = mustByKind(db, r.run, remote); return { run: r.run, job: db.run(r.run)?.job ?? '-', machine: homeKey(), ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why, seen: {}, ...(r.must || byKind ? { must: (r.must ? needsHere(r.why) ?? heldHere(r.why) : null) ?? byKind ?? 'needs-this-machine' } : {}) }; })];
 }
 export const hereLine = x => x.must ? `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: must run here, not counted (${x.must})` : `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: ${x.could.join(' or ') || 'an earlier place'} could host it (${x.cause})`;
 
