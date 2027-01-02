@@ -66,6 +66,8 @@ function joinRow(rows, r) {
 
 // A database lock is a held write, gone in moments: never a difference from a full read, so it never switches a change off.
 export const LOCK_REST_MS = 2 * 60_000;
+// A trial stopped for memory is no verdict on the change: it rests this long, not a day, and is tried again by itself.
+export const STOPPED_REST_MS = 30 * 60_000;
 export const isLock = e => /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(`${e?.code ?? ''} ${e?.errstr ?? ''} ${e?.message ?? e ?? ''}`);
 
 // The newest NOTED entries of a list the file keeps for tracing (every switch-off, every skipped reading).
@@ -175,7 +177,7 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     // A trial a lock stopped while a difference stood: the passed record was kept and only `lockedAt` noted, so it waits for its short retry.
     lockPending(c) { const e = peek(c); return !!e.record && (!!e.record.lock || e.lockedAt > e.record.at); },
     // A failed record rests a day before the next trial; one a database lock caused rests LOCK_REST_MS.
-    rests(c) { const r = peek(c).record; return r?.result === 'failed' && now() - r.at < (r.lock ? LOCK_REST_MS : DAY_MS); },
+    rests(c) { const r = peek(c).record; return r?.result === 'failed' && now() - r.at < (r.lock ? LOCK_REST_MS : r.stopped ? STOPPED_REST_MS : DAY_MS); },
     // Why a change is not the one that answers now, in words (null when it is): the owner's off, no record, a failed or stale record, a
     // difference that no newer pass has followed, or a switch that stands off. The reader's window rows say `reader-off`; this says why.
     whyOff(c) {
