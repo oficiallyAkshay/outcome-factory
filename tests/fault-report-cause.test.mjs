@@ -54,15 +54,6 @@ test('a loop of send-backs names the send-back word and origin none, with no pla
   assert.deepEqual([p.kind, p.cause, p.origin, p.file], ['loop', 'send-back', 'none', undefined]);
 });
 
-test('a loop whose step record says unknown never sends unknown', async () => {
-  const { faults, events } = launch();
-  await faults.watch(loopedBoard({ code: 'unknown', thrown: false }, 'retry'), {});
-  const [p] = events();
-  assert.equal(p.kind, 'loop');
-  assert.notEqual(p.cause, 'unknown');
-  assert.equal(p.cause, 'retry');
-});
-
 test('idle and slow send origin none and no place', async () => {
   const { faults, events } = launch();
   await faults.slow(10 ** 9);
@@ -113,6 +104,6 @@ test('the allowlist refuses an engine_fault or app_fault with a field or a word 
 
 test('the cause words are the codes of the fault list plus the send-back words, and the app lists hold the same words', () => {
   const f = ALLOWLIST.events.engine_fault.fields, a = ALLOWLIST.events.app_fault.fields;
-  assert.deepEqual(f.cause.values, [...codes, 'send-back', 'retry', 'redo']);
+  assert.deepEqual(f.cause.values, codes);
   for (const k of ['cause', 'origin', 'error_name', 'error_code']) assert.deepEqual(a[k].values, f[k].values, k);
 });

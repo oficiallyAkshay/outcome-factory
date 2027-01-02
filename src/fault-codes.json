@@ -16,6 +16,10 @@
     "loop":          { "place": "none", "checks": false, "engine": true },
     "stuck":         { "place": "none", "checks": false, "engine": true },
     "idle":          { "place": "none", "checks": false, "engine": true },
+    "slow":         { "place": "none", "checks": false, "engine": true },
+    "connect":      { "place": "none", "checks": false, "engine": true },
+    "crash":        { "place": "none", "checks": false, "engine": true },
+    "uncaught":     { "place": "none", "checks": false, "engine": true },
     "agent-failed":  { "place": "none", "checks": false, "engine": false },
     "owner-stop":    { "place": "none", "checks": false, "engine": false },
     "owner-class":   { "place": "none", "checks": false, "engine": false },
@@ -59,6 +63,9 @@
     "today-not-saved": { "place": "code", "checks": false, "engine": true },
     "engine-away": { "place": "code", "checks": false, "engine": true },
     "filing-refused": { "place": "code", "checks": false, "engine": true },
-    "made-up-drawing": { "place": "code", "checks": false, "engine": true }
+    "made-up-drawing": { "place": "code", "checks": false, "engine": true },
+    "send-back":     { "place": "none", "checks": false, "engine": true },
+    "retry":         { "place": "none", "checks": false, "engine": true },
+    "redo":          { "place": "none", "checks": false, "engine": true }
   }
 }

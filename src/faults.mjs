@@ -7,9 +7,9 @@ import { readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { engineHome } from './claim.mjs';
-import { send as sendEvent, ALLOWLIST } from './telemetry.mjs';
+import { send as sendEvent, ALLOWLIST, FAULT_CAUSE } from './telemetry.mjs';
 import { codePlace, errorKind, originOf, ROOT, SOURCE, SYMBOL } from './code-place.mjs';
-import { recordWatched, openStep } from './fault-record.mjs';
+import { recordWatched, openStep, loopCode } from './fault-record.mjs';
 import { schedule, workingRuns } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { isTrackerLimit } from './error-kind.mjs';
@@ -37,10 +37,8 @@ export function faultProps(kind, place = {}, { connector, appVersion, step, erro
   const org = listed(origin, ORIGINS) ?? (place.file ? 'ours' : 'none');
   if (org === 'ours' && place.file) Object.assign(out, { file: place.file, line: place.line, place: `${place.file}:${kind}` }, place.function ? { function: place.function } : {});
   out.origin = org === 'ours' && !place.file ? 'unplaced' : org;
-  // A loop report never sends unknown or no cause: it falls back to why its step started again, else to the loop code.
-  const named = listed(cause, CAUSES);
-  if (kind === 'loop' && (!named || named === 'unknown')) out.cause = listed(step?.why, LOOP_WHY) ?? 'loop';
-  else if (named) out.cause = cause;
+  // A cause the fault names is sent; with none, or the word unknown, the kind's own row of the table is.
+  out.cause = listed(cause, CAUSES) && cause !== 'unknown' ? cause : FAULT_CAUSE[kind];
   if (kind === 'connect') out.connector = connectorOf(connector);
   if (kind === 'stuck' && step) Object.assign(out, STEP_KINDS.includes(step.kind) ? { step_kind: step.kind } : {}, step.kind === 'code' && SYMBOL.test(step.run ?? '') && step.run.length <= 80 ? { step: step.run } : {},
     Number.isFinite(step.idleMinutes) ? { idle_minutes: Math.max(0, Math.floor(step.idleMinutes)) } : {});
@@ -68,7 +66,7 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
     if (!last) return [{}, { cause: kind === 'loop' ? listed(why, LOOP_WHY) ?? 'send-back' : kind, origin: 'none' }];
     const place = last.place?.file && SOURCE.test(last.place.file) ? { file: last.place.file, line: last.place.line, ...(SYMBOL.test(last.place.function ?? '') ? { function: last.place.function } : {}) } : {};
     const origin = place.file ? 'ours' : last.thrown === false ? 'none' : 'outside';
-    return [place, { cause: last.code, origin, error: { error_name: last.error_name, error_code: last.error_code } }];
+    return [place, { cause: kind === 'loop' ? loopCode(last.code, why) : last.code, origin, error: { error_name: last.error_name, error_code: last.error_code } }];
   };
   return {
     report,
