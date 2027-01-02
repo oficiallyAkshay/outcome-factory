@@ -94,7 +94,19 @@ test('faults --reports adds 1 when the engine or the Mac app has no record yet',
 
 test('faults --reports --list names each repository record: age, bad count and whether complete', () => {
   const db = board([rec(ENGINE, 3, 2), { ...rec(MAC, 1, 0), complete: false, gap: 'the audit gave no read' }]);
-  assert.deepEqual(reportsDetail(db), [`repo: ${ENGINE.toLowerCase()} newest record 3 days old, bad 2, complete`, `repo: ${MAC.toLowerCase()} newest record 1 days old, bad 0, incomplete (the audit gave no read)`]);
+  assert.deepEqual(reportsDetail(db), ['reports: 2 bad reports, 0 mixed groups, 0 silent senders in the newest record of each repository', `repo: ${ENGINE.toLowerCase()} newest record 3 days old, bad 2, complete`, `repo: ${MAC.toLowerCase()} newest record 1 days old, bad 0, incomplete (the audit gave no read)`]);
+});
+
+test('faults --reports --list counts mixed groups and silent senders without adding them to the number', () => {
+  const db = board([{ ...rec(ENGINE, 3, 1), mixed: 2, silent: 3 }, rec(MAC, 1, 0)]);
+  assert.equal(reportsNow(db), 1);
+  assert.equal(reportsDetail(db)[0], 'reports: 1 bad reports, 2 mixed groups, 3 silent senders in the newest record of each repository');
+});
+
+test('with no record for the two listed repositories the 2 is the missing records, not bad reports', () => {
+  const db = board([]);
+  assert.deepEqual(reportsLines(db), ['2', `record: ${ENGINE} has no record yet`, `record: ${MAC} has no record yet`]);
+  assert.equal(reportsDetail(db)[0], 'reports: 0 bad reports, 0 mixed groups, 0 silent senders in the newest record of each repository');
 });
 
 test('faults --reports prints one number a proof can read; --list adds the parts', async () => {
