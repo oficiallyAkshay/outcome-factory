@@ -2000,9 +2000,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!saveFile) throw httpError(409, 'no config file');
       const { by, why, ...change } = await body(req);
-      const was = settings(saveFile).paused, saved = saveSettings(saveFile, change);
-      if (saved.paused && !was) beginPause(db, 'owner', { who: by, why });
-      else if (!saved.paused) endPause(db, 'owner');
+      const saved = saveSettings(saveFile, change);
+      // Both are no-ops when the record already holds the state, so a second try of the same save (a reader thread asked after a slow one) never leaves the pause unrecorded.
+      if (saved.paused) beginPause(db, 'owner', { who: by, why });
+      else endPause(db, 'owner');
       onSettings(saved); // the controller takes the pause at once: a reload that fails on an unrelated file must not drop it
       syncEngine();
       watcher.config();

@@ -24,7 +24,7 @@ async function rig({ hold = () => false } = {}) {
   const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 8 }], slots: 8, configFile, windowTimes: times });
   const wrapped = createServer((req, res) => { if (hold(req)) return; api.emit('request', req, res); });
   await new Promise(ok => wrapped.listen(socket, ok));
-  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: () => {} });
+  const front = createFront({ socket, token: TOKEN, db: file, api: { settingsFile: configFile }, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
   for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
