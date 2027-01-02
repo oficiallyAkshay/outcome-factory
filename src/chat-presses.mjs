@@ -40,8 +40,10 @@ export function pressStart(db, b, now = db.now()) {
   const id = `${now}-${randomBytes(3).toString('hex')}`;
   const made = r => { if (key) db.kvJson(`${ANY}key:${key}`, r); return r; };
   const test = isTest(b, target), planted = isPlanted(target);
+  // The page a planted press opened: its source, commit and branch, and whether the served copy was set aside for being behind main.
+  const page = b?.page && typeof b.page === 'object' ? { source: String(b.page.source ?? '').slice(0, 20) || null, commit: b.page.commit ? String(b.page.commit).slice(0, 40) : null, branch: b.page.branch ? String(b.page.branch).slice(0, 100) : null, behind: b.page.behind === true } : null;
   // The record of every kind: the object, the place, the panel version, whether the object was open at the press, and whether it is a planted or a test press.
-  const any = open => db.kvJson(`${ANY}${id}:start`, { kind, id: target, place: b.place, version, held: b.held === true, open, planted, test, at: now });
+  const any = open => db.kvJson(`${ANY}${id}:start`, { kind, id: target, place: b.place, version, held: b.held === true, open, planted, test, at: now, ...(page ? { page } : {}) });
   if (kind !== 'question') {
     const c = kindOf(kind);
     if (!c) throw new PressError(400, `no chat for the kind ${kind}`);
@@ -53,7 +55,7 @@ export function pressStart(db, b, now = db.now()) {
   if (!planted && !db.ticket(target)) throw new PressError(404, 'no ticket');
   const open = planted ? target === PLANTED_OPEN : !!db.openQuestion(target);
   // A test press is never in the question record: the question check reads that record and counts none of them.
-  if (!test) db.kvJson(`${PREFIX}${id}:start`, { ticket: target, place: b.place, planted, held: b.held === true, open, at: now });
+  if (!test) db.kvJson(`${PREFIX}${id}:start`, { ticket: target, place: b.place, planted, held: b.held === true, open, at: now, ...(page ? { page } : {}) });
   any(open);
   for (const k of db.kvKeys(PREFIX)) { const at = Number(k.slice(PREFIX.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
   for (const k of db.kvKeys(ANY)) { const at = k.startsWith(`${ANY}key:`) ? db.kvJson(k)?.at : Number(k.slice(ANY.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
@@ -80,7 +82,7 @@ export function readAnyPresses(db) {
   for (const [k, v] of db.kvPrefixed(ANY)) {
     if (!k.endsWith(':start')) continue;
     const id = k.slice(ANY.length, -':start'.length), end = db.kv(`${ANY}${id}:end`), p = JSON.parse(v);
-    out.push({ id, kind: p.kind, objectId: p.id, place: p.place, version: p.version, held: p.held, open: p.open ?? null, planted: p.planted === true, test: p.test === true, at: p.at, end: end ? JSON.parse(end) : null });
+    out.push({ id, kind: p.kind, objectId: p.id, place: p.place, version: p.version, held: p.held, open: p.open ?? null, planted: p.planted === true, test: p.test === true, ...(p.page ? { page: p.page } : {}), at: p.at, end: end ? JSON.parse(end) : null });
   }
   return out.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
 }
@@ -119,11 +121,12 @@ export function chatOpens(db, now = db.now()) {
   let count = 0;
   const why = [], good = [];
   let last = null, slow = null;
-  const record = p => `press ${p.id} at ${new Date(p.at).toISOString()} on ${p.ticket} from ${p.place}${p.planted ? ' (planted)' : ''}`;
+  const pageOf = p => (p.page ? ` [page ${p.page.source} ${p.page.commit ? p.page.commit.slice(0, 12) : 'no commit'}${p.page.branch ? ` on ${p.page.branch}` : ''}]` : '');
+  const record = p => `press ${p.id} at ${new Date(p.at).toISOString()} on ${p.ticket} from ${p.place}${p.planted ? ' (planted)' : ''}${pageOf(p)}`;
   for (const p of presses) {
     const [verdict, reason, rule] = judgePress(p, now);
     if (verdict === 'slow') slow = { p, reason }; else if (verdict === 'good') slow = null;
-    if (verdict === 'bad') { count = 0; last = { rule, record: `${record(p)}: ${reason}` }; why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}${p.planted ? ' planted' : ''}: ${reason}`); }
+    if (verdict === 'bad') { count = 0; last = { rule, record: `${record(p)}: ${reason}` }; why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}${p.planted ? ' planted' : ''}: ${reason}${pageOf(p)}`); }
     else if (verdict === 'good') { count++; good.push(p); }
   }
   // A planted press that failed for want of a browser: one line of its own, with the newest cause.
@@ -139,6 +142,9 @@ export function chatOpens(db, now = db.now()) {
   // The rule that last set the count back to 0, with the press behind it; and the slow press after it that keeps the count from rising.
   if (last) why.unshift(`last reset: ${last.rule}: ${last.record}`);
   if (slow) why.unshift(`the newest press that did not count was slow, so the count cannot rise: ${record(slow.p)}: ${slow.reason}`);
+  // The newest planted press measured a release because the served page is a development copy behind main: one line, so the cause is named.
+  const lastPlanted = planted.at(-1);
+  if (lastPlanted?.page?.behind) why.unshift('the served page is a development copy that is behind main of the app repository: the planted press opens the newest page release that holds main');
   const missing = CASES.filter(([, f]) => !good.some(f)).map(([name]) => `missing: no ${name}`);
   return { count: missing.length ? 0 : count, why: [...missing, ...why], last };
 }

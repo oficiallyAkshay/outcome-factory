@@ -46,7 +46,7 @@ const ALLOWED = {
   'src/open-stream.mjs': 'sets up a stream on the owner\'s order: no timer reaches it',
   'src/cdp-link.mjs': 'starts the factory\'s own headless Chrome and talks to it on 127.0.0.1: ' + LOCAL,
   'src/page-chrome.mjs': 'starts a local headless Chrome for one kept page and closes it: ' + LOCAL,
-  'src/page-source.mjs': 'reads a page\'s source from the local checkout: ' + LOCAL,
+  'src/page-source.mjs': 'reads a page\'s source from the local checkout, and serves a release to the planted chat press, passing its routes to the engine\'s own address: ' + LOCAL + '; no remote answer is read',
   'src/phone.mjs': 'asks the local Tailscale command on a 5 minute timer: ' + LOCAL + ' (the command talks to the daemon on this machine)',
   'src/preview.mjs': 'starts the preview server and the setup of a repository, on the owner\'s request from the API: ' + LOCAL + '; no timer starts one',
   'src/proc-start.mjs': 'reads a process start time: ' + LOCAL,
