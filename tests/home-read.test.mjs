@@ -36,7 +36,7 @@ test('every value on the list is in the answer or named with its own read', () =
 test('the figures are the board counts', () => {
   const a = read(board(10, 3));
   assert.deepEqual(a.urgent.map(u => [u.id, u.state]), [['G0', 'new']]);
-  assert.deepEqual(a.busy, [{ ticket: 'G1-1', stream: 'a', outcome: 'Outcome 1', minutes: 90 }]);
+  assert.deepEqual(a.busy, [{ ticket: 'G1-1', stream: 'a', outcome: 'Outcome 1', started: 0, minutes: 90 }]);
   assert.deepEqual(a.streams.find(s => s.id === 'b'), { id: 'b', name: 'b', slots: 1, questions: 10 - 5, signs: 1, ideas: 0 });
   assert.deepEqual([a.units, a.credit, a.paused], [{ left: 40, total: 100 }, { left: 20 }, false]);
 });

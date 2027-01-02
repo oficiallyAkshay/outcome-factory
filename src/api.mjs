@@ -192,7 +192,7 @@ function nowOf(db, label) {
 // message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
 // reconnect that missed a change or a clock time, the first one after a restart, and the moment the change turns on, get a `reset`: the
 // moved rows of a gap are not kept.
-export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0, answer = null, gapMs = 4000, lockTries = 5, lockWaitMs = 40 } = {}) {
+export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0, answer = null, gapMs = 2000, lockTries = 5, lockWaitMs = 40, again = null } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -250,11 +250,16 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     try {
       await new Promise(r => setImmediate(r)); // a read that waits goes first, before the answer is worked out
       const { at, ...cur } = await answer(), figures = {};
-      for (const k of Object.keys(cur)) if (!tpLast || JSON.stringify(cur[k]) !== JSON.stringify(tpLast[k])) figures[k] = cur[k];
+      const same = v => JSON.stringify(v, (k, x) => (k === 'minutes' ? undefined : x)); // a passing minute is no change: the page counts up from `started`
+      for (const k of Object.keys(cur)) if (!tpLast || same(cur[k]) !== same(tpLast[k])) figures[k] = cur[k];
       tpLast = cur;
       if (Object.keys(figures).length) { const t = frame(tpChange, 'throughput', { change: tpChange, figures }); for (const c of clients) send(c, t); }
     } catch (e) { log(`throughput read failed: ${e?.message ?? e}`); tpLast = null; }
-    finally { tpBusy = false; if (tpAgain) { tpAgain = false; tpFrame(tpChange); } }
+    finally {
+      tpBusy = false;
+      const wait = again?.(); // the forecast was kept: look once more when it may be worked out again
+      if (tpAgain || wait) { tpAgain = false; if (wait && !tpTimer && clients.size && !tpShut) { tpTimer = setTimeout(tpSend, Math.max(wait, tpAt + gapMs - Date.now())); tpTimer.unref?.(); } else tpFrame(tpChange); }
+    }
   }
   let mark = {};
   const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, db.topChange(s.table)]));
@@ -484,7 +489,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
   // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
-  const watcher = createWatcher(db, { answer: () => throughputNow({ fresh: false }), ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() }, checkMs: 30_000 });
+  // What the figures take, for the replay measurement: the processor time (ms) and the count of the stream's throughput reads.
+  const figuresCost = { ms: 0, reads: 0 };
+  const figuresRead = async () => { const c0 = process.cpuUsage(); try { return await throughputNow({ fresh: false }); } finally { const c = process.cpuUsage(c0); figuresCost.ms += (c.user + c.system) / 1000; figuresCost.reads++; } };
+  const watcher = createWatcher(db, { answer: () => figuresRead(), again: () => tpWait(), ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() }, checkMs: 30_000 });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   const layout = (lanes, slots, pools, side, order) => ({ ...layoutOf(lanes, slots, pools, order), ...(side && { side }) });
   let L = layout(lanes, slots, pools, sideJobs, laneOrder);
@@ -2110,8 +2118,15 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     ratesMemo = { at, rates: ratesOf(runs, null) };
     return ratesMemo.rates;
   };
+  // The forecast plays the whole queue forward, so one ticket moving can shift every time after it: it cannot follow single events. The
+  // stream's read keeps it for FORECAST_MS and works it out again after that, only while a window is open (the stream reads nothing else).
+  // The cost is one whole play of the board each FORECAST_MS, never one for each change. The counts and rates are worked out each read.
+  const FORECAST_MS = 5000;
+  let forecast = null, forecastWanted = false;
+  const tpWait = () => { const w = forecastWanted && forecast ? forecast.at + FORECAST_MS - Date.now() : 0; forecastWanted = false; return w > 0 ? w : 0; };
   async function throughputNow({ fresh = true } = {}) {
     const ctx = placeCtx(), at = Date.now();
+    if (!fresh && !ctx.throughput && forecast && at - forecast.at < FORECAST_MS) { ctx.throughput = forecast.value; forecastWanted = forecast.change !== db.meta('change'); }
     if (!ctx.throughput) {
       const { B, all } = ctx, rates = ratesNow(), hours = rates.hours;
       const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null;
@@ -2125,6 +2140,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // Two more facts of the same read: the hours filed while judging, and the outcomes finished over 7 days (lines, end of last run).
       const week = at - 7 * 864e5, runs = db.raw.prepare(`SELECT started, ended, ticket, job FROM runs WHERE job IN ('review','proof-check') AND (ended IS NULL OR ended >= ?)`).all(week - 36e5).map(r => [r.started, r.ended, r.ticket, r.job]);
       ctx.throughput = { p, rates, pace: throughputPace(all, finished, at, hours), selfFiled: filedWhileJudging(all, runs, at), finishedOutcomes: done };
+      if (!fresh) forecast = { at, change: db.meta('change'), value: ctx.throughput };
     }
     const { p, rates, pace, selfFiled, finishedOutcomes: finishedFacts } = ctx.throughput, { spans, streams, ...rest } = p;
     if (live && fresh) try { publish({ meters: await machine.read() }); } catch {} // the stream's own read takes the meters as kept: it starts no process
@@ -2322,6 +2338,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     Promise.resolve(machine.remote()).then(m => { if (m) publish({ remoteMeter: m }); }, () => {}).catch(() => {});
   };
   server.publish = () => { passAt = Date.now(); keepRemote(); return syncEngine(); }; // the engine calls it after each tick
+  server.figuresCost = figuresCost;
   server.changed = () => { syncEngine(); watcher.config(); }; // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
   server.configure = next => { order = next.laneOrder ?? []; L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs, order); machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
