@@ -128,3 +128,11 @@ test('an app fault of kind update (a failed automatic update) is accepted', () =
   const out = buildEvent('app_fault', { kind: 'update', cause: 'unknown' }, opts);
   assert.equal(out.properties.kind, 'update');
 });
+
+test('an app fault may carry a reason word for a failed update, and refuses free text', () => {
+  for (const reason of ['download', 'verify', 'install', 'engine', 'other']) {
+    const out = buildEvent('app_fault', { kind: 'update', cause: 'unknown', reason }, opts);
+    assert.equal(out.properties.reason, reason);
+  }
+  assert.throws(() => buildEvent('app_fault', { kind: 'update', cause: 'unknown', reason: 'a private message' }, opts));
+});
