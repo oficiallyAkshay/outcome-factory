@@ -35,7 +35,8 @@ export function linear({
   const call = keyedClient({ name: 'linear', url: API, key: apiKey, lentAuth: k => (/^(lin_api_|bearer )/i.test(k) ? k : `Bearer ${k}`), readKey, run, fetchImpl, now, minRemaining,
     remainingHeader: 'x-ratelimit-requests-remaining', resetHeader: 'x-ratelimit-requests-reset', probe: { query: '{viewer{id}}' }, reserve: 100, isWrite: b => /^\s*mutation\b/.test(b?.query ?? ''), kindOf: b => /^\s*(?:(?:query|mutation)\b[^{]*)?\{\s*(\w+)/.exec(b?.query ?? '')?.[1] ?? 'other',
     isLimited: (r, j) => r.status === 429 || !!j.errors?.some(e => e.extensions?.code === 'RATELIMITED'), errorsOf: j => j.errors?.map(e => e.message) ?? null });
-  const gql = async (query, variables) => (await call({ query, variables })).data;
+  // An answer that the issue or another entity does not exist never changes on a later try: it carries its own cause (`ticket-gone`).
+  const gql = async (query, variables) => { try { return (await call({ query, variables })).data; } catch (e) { throw /entity not found/i.test(String(e?.message)) && !e.faultCause ? Object.assign(e, { faultCause: 'ticket-gone' }) : e; } };
   const issueOf = async (id, fields) => (await gql(`query($id:String!){issue(id:$id){${fields}}}`, { id }))?.issue, uuid = async id => (await issueOf(id, 'id')).id;
   const mustIssue = async (id, fields) => (await issueOf(id, fields)) ?? (() => { throw new Error(`linear: no issue ${id}`); })();
   // A write with a stable id: a failure because an earlier try already made it (its answer was lost) counts as done (core.mjs writeOnce).

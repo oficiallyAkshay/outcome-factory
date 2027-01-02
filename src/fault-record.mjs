@@ -55,6 +55,7 @@ export const RAISED = {
   'engine-away': 'The front process answered a job\'s call that the engine was away, for the whole wait of the job, so the call never reached the engine',
   'filing-refused': 'The engine refused the build\'s filing plan, and again after its send-back, so no ticket was filed',
   'made-up-drawing': 'The drawing held pictures or backgrounds with no source, again after its send-backs, so no review could judge it',
+  'ticket-gone': 'The tracker answered that a ticket or other entity the step reads or writes does not exist (deleted or moved), so the call can never succeed',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
