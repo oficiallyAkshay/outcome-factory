@@ -102,12 +102,12 @@ export function readPresses(db) {
 // One press: 'good' (ready within FAST_MS), 'slow' (ready, later: adds nothing), 'bad' (no field, the closed note on an open question,
 // or no end after WAIT_MS), 'wait' (no end yet, still inside WAIT_MS) or 'skip' (the closed note on a question that is closed).
 export function judgePress(p, now) {
-  if (!p.end) return now - p.at > WAIT_MS ? ['bad', 'no end within 10 seconds', 'a start with no end record after 10 seconds'] : ['wait', ''];
+  if (!p.end) return now - p.at > WAIT_MS ? ['bad', 'no end within 10 seconds', 'a start with no end record after 10 seconds'] : ['wait', '', 'a start with no end record yet'];
   if (p.end.outcome === 'failed') return ['bad', p.end.reason ? `the press failed: ${p.end.reason}` : 'the press failed', 'a press with no working field'];
-  if (p.end.outcome === 'left') return ['skip', '']; // left early: the owner closed or left before the field worked
-  if (p.end.outcome === 'closed') return p.open ? ['bad', 'the closed note showed on an open question', 'the closed note on an open question'] : ['skip', ''];
+  if (p.end.outcome === 'left') return ['skip', '', 'a press left before the field worked']; // left early: the owner closed or left before the field worked
+  if (p.end.outcome === 'closed') return p.open ? ['bad', 'the closed note showed on an open question', 'the closed note on an open question'] : ['skip', '', 'the closed note on a closed question'];
   const limit = FAST_MS + (p.planted && p.held ? HELD_MS : 0);
-  return p.end.at - p.at <= limit ? ['good', ''] : ['slow', `ended in ${p.end.at - p.at} ms, over the limit of ${limit} ms`];
+  return p.end.at - p.at <= limit ? ['good', ''] : ['slow', `ended in ${p.end.at - p.at} ms, over the limit of ${limit} ms`, 'a working field slower than its limit'];
 }
 
 const CASES = [['planted press from the Needs page', p => p.planted && p.place === 'needs'], ['planted press from the graph', p => p.planted && p.place === 'graph'],
@@ -120,11 +120,13 @@ export function chatOpens(db, now = db.now()) {
   const presses = readPresses(db);
   let count = 0;
   const why = [], good = [];
-  let last = null, slow = null;
+  let last = null, slow = null, newest = null;
   const pageOf = p => (p.page ? ` [page ${p.page.source} ${p.page.commit ? p.page.commit.slice(0, 12) : 'no commit'}${p.page.branch ? ` on ${p.page.branch}` : ''}]` : '');
   const record = p => `press ${p.id} at ${new Date(p.at).toISOString()} on ${p.ticket} from ${p.place}${p.planted ? ' (planted)' : ''}${pageOf(p)}`;
   for (const p of presses) {
     const [verdict, reason, rule] = judgePress(p, now);
+    // The newest press that did not count, whatever the cause: a reset, a slow press, a press with no end yet, or one left early.
+    newest = verdict === 'good' ? null : { rule, record: `${record(p)}${reason ? `: ${reason}` : ''}` };
     if (verdict === 'slow') slow = { p, reason }; else if (verdict === 'good') slow = null;
     if (verdict === 'bad') { count = 0; last = { rule, record: `${record(p)}: ${reason}` }; why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}${p.planted ? ' planted' : ''}: ${reason}${pageOf(p)}`); }
     else if (verdict === 'good') { count++; good.push(p); }
@@ -145,6 +147,8 @@ export function chatOpens(db, now = db.now()) {
   // The newest planted press measured a release because the served page is a development copy behind main: one line, so the cause is named.
   const lastPlanted = planted.at(-1);
   if (lastPlanted?.page?.behind) why.unshift('the served page is a development copy that is behind main of the app repository: the planted press opens the newest page release that holds main');
+  // The rule behind the newest press that did not count, by name, so the next miss needs no guessing.
+  if (newest) why.unshift(`newest press that did not count: ${newest.rule}: ${newest.record}`);
   const missing = CASES.filter(([, f]) => !good.some(f)).map(([name]) => `missing: no ${name}`);
-  return { count: missing.length ? 0 : count, why: [...missing, ...why], last };
+  return { count: missing.length ? 0 : count, why: [...missing, ...why], last, newest };
 }
