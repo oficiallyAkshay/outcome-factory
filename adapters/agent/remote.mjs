@@ -348,7 +348,7 @@ export const GUARD = [
 export function remoteCall(o) {
   const key = o.cmd.join('\0'), at = (o.now ?? Date.now)(), drop = new Set([...(DROPPED.get(key) ?? [])].filter(([, t]) => at - t < DROP_MS).map(([f]) => f));
   // The engine passes no key along: the machine that runs the job gives it every key of its own vault (cell/receiver/keys.mjs).
-  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }), ...(drop.has('--session') && { session: undefined }) };
+  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }), ...(drop.has('--session') && { session: undefined }), ...(drop.has('--batchable') && { batchable: false }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
     if (!flag || !call[OPTIONAL.get(flag)]) throw e;
@@ -407,7 +407,10 @@ export const jobRepos = ({ cmd, cwd, env, spawner, waitMs }) => runJob({ cmd, ar
 // { code, out }, or null for no answer in 30 seconds or a command that did not start. A command that does not know the verb gives a
 // code other than 0 or no JSON line, and the engine composes the sheet (src/sheets.mjs).
 export const jobSheet = ({ cmd, host, cwd, env, spawner, waitMs }) => runJob({ cmd, args: ['sheet', ...(host ? ['--host', host] : [])], cwd, env, spawner, waitMs });
-const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address'], ['--session', 'session']]); // flag: the call's field that adds it
+const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address'], ['--session', 'session'], ['--batchable', 'batchable']]); // flag: the call's field that adds it
+// A step nobody waits on for its answer: a review or an audit run, a judgment pass (purpose `check`) and a design judge. Pool Shark may send
+// such a job to the bulk API; it decides that itself (the engine names no owner setting), so the engine only says the job can wait.
+export const canWait = ({ runbook, step = {}, judges = false }) => ['review', 'audit'].includes(runbook?.id ?? runbook) || step.purpose === 'check' || !!judges;
 // The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
 // one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.
 const DROPPED = new Map();
@@ -416,13 +419,13 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, needs, steps = false, signal, onNote, onSession, onBrowserLines, helpers, onHelpers, session: goesOn, onAgentSession, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, needs, steps = false, batchable = false, signal, onNote, onSession, onBrowserLines, helpers, onHelpers, session: goesOn, onAgentSession, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
     // vars: the job command's own settings from the engine (the limiter's address and token), in its environment only. Never a key.
     const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, ...(address ? ['--address', address] : []), '--branch', branch, '--timeout', String(minutes),
-      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(needs ? ['--needs', needs] : []), ...(steps ? ['--steps'] : [])];
+      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(needs ? ['--needs', needs] : []), ...(steps ? ['--steps'] : []), ...(batchable ? ['--batchable'] : [])];
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
     const clean = Object.fromEntries(Object.entries({ ...env, ...vars }).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');
