@@ -22,7 +22,7 @@ import { keptNotes } from './notes.mjs';
 import { needsOf, BROWSER_NEED, LONG_RUN } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { failsOnPlace, placesLeft, nonFastForward, pushCheckFaults, keepPushFaults, pathHint, PUSHFAULTS, REFUSEDFILES, CELLSAVE } from './cells.mjs';
-import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PUSH_BEHIND, PACKTRY, PACK_TRIES, NO_ROOM, HELPER_PICTURES } from './remote.mjs';
+import { canWait, cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PUSH_BEHIND, PACKTRY, PACK_TRIES, NO_ROOM, HELPER_PICTURES } from './remote.mjs';
 import { isAway as awayHost, keptHost, farKey, cellIdOf } from '../hosts.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
 import { landsLater, onlyLands, designsOnly, landTo, currentLanding, shipsheetLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
@@ -541,7 +541,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
       const picking = !!onPool && isPoolShark(to.cmd);
       if (picking) onPool(true);
-      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: away.via === RECEIVER ? null : far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, needs: away.needs, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, helpers, onHelpers, session: session && { ...session, prompt: landTo(session.prompt, { base, remote }) }, onAgentSession, onBrowserLines: lines => appendRunLines(stateDir, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
+      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: away.via === RECEIVER ? null : far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, batchable: away.batchable, host: away.host, needs: away.needs, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, helpers, onHelpers, session: session && { ...session, prompt: landTo(session.prompt, { base, remote }) }, onAgentSession, onBrowserLines: lines => appendRunLines(stateDir, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -863,8 +863,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         if (wait) throw wait;
         return false;
       });
-      const away = ready ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }), ...(via && { via }) }
-        : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
+      const away = ready ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(canWait({ runbook, step, judges }) && { batchable: true }), ...(host && { host }), ...(via && { via }) }
+        : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, ...(canWait({ runbook, step, judges }) && { batchable: true }), cwd: far.homeDir, bare: true } : null;
       if (away && designs && configNames.length) away.needs = 'design';
       // Placed elsewhere, and yet the step cannot go there (its limit, a sign-in of its own, no branch to send): the run failed on that place.
       if (!away && kindOf(at) !== 'here') throw moveOn(db, runId, canSend ? 'it has no branch to send' : ownOnly ? 'it reads a 1Password item the repository does not allow' : `its limit is over ${far.timeoutMin} minutes`, far, { head: canSend && dir ? await headNow() : null, needs: canSend ? [] : [ownOnly ? 'own-secrets' : 'longer-limit'] });
