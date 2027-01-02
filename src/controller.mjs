@@ -515,6 +515,20 @@ export function createController(db0, cfg) {
     db.kv(`savedSig:${r.id}`, sig);
     db.kvDelete(`finished:${r.id}`);
   }
+  // A save that fails the same way three times in a row is refused for a cause no wait mends (a hook, a rule or a repository setting the
+  // guards above do not name, each one found after it raised the alarm again). It is recorded once as not whole, the commits stay in the kept
+  // folder, and nothing retries it or raises the alarm. A cause that passes (a network fault, a rate limit, a timeout) is never settled so.
+  const SAVE_SAME = 3, PASSING = /timed out|timeout|could not resolve|connection|unable to access.*(?:5\d\d|resolve|connect)|rate limit|ETIMEDOUT|ECONN|EAI_AGAIN|temporar|unavailable|limit/i;
+  function settleRepeat(r, e) {
+    if (!e?.saved || e.late || PASSING.test(String(e.message ?? e))) { db.kvDelete(`saveFail:${r.id}`); return false; }
+    const sig = String(e.message ?? e), was = (() => { try { return db.kvJson(`saveFail:${r.id}`); } catch { return null; } })(), n = was?.sig === sig ? was.n + 1 : 1;
+    db.kvJson(`saveFail:${r.id}`, { sig, n });
+    if (n < SAVE_SAME) return false;
+    try { recordSaved(r, { ...e.saved, record: true, refused: 'repeated' }); } catch { return false; }
+    db.kvDelete(`saveFail:${r.id}`); db.clearAlarm(`saved:${r.id}`); saveLater.delete(r.id); sweepLater.delete(r.id); unswept.delete(r.id);
+    log(`${r.id} save refused ${SAVE_SAME} times alike: recorded once as not whole`);
+    return true;
+  }
   // A run that goes on under its own id (a shutdown, a restart, a crash) keeps its worktree: the commit, the copies and the entry only.
   const KEPT_WAIT = 3000, keptSaves = new Map(); // run -> its save in flight (a save asked for once, however many ticks wait for it)
   async function saveKept(r, cause) {
@@ -522,7 +536,7 @@ export function createController(db0, cfg) {
     try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
     catch (e) {
       // A save that outlasts the call limit (a folder of gigabytes) is no fault: the stop stays unsaved and saveAfterStops saves it again, with a back-off.
-      log(`${r.id} work not saved: ${e.message ?? e}`); if (!isPrPace(e) && !e?.late) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
+      log(`${r.id} work not saved: ${e.message ?? e}`); if (!isPrPace(e) && !e?.late && !settleRepeat(r, e)) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
   }
 
   // Every stop of a run that is not live gets a whole save after it, whatever path wrote the stop (a step limit, a pause, a fix, a person,
@@ -564,7 +578,7 @@ export function createController(db0, cfg) {
       } catch (e) {
         const n = (saveLater.get(id)?.n ?? 0) + 1;
         saveLater.set(id, { n, at: db.now() + backoff(n, 10, 360) * 60_000 });
-        log(`${id} save after its stop failed: ${e.message ?? e}`);
+        log(`${id} save after its stop failed: ${e.message ?? e}`); settleRepeat(r, e);
       }
     }
   }
@@ -603,6 +617,7 @@ export function createController(db0, cfg) {
         const wait = Math.min(2 * (sweepLater.get(r.id)?.wait ?? SWEEP_AGAIN_MS / 2), SWEEP_AGAIN_MAX_MS);
         sweepLater.set(r.id, { wait, at: db.now() + wait });
         unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
+        if (settleRepeat(r, e)) continue;
         if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
       }
     }
