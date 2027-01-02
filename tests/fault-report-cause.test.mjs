@@ -102,8 +102,10 @@ test('the allowlist refuses an engine_fault or app_fault with a field or a word 
   assert.doesNotThrow(() => buildEvent('app_fault', { kind: 'uncaught', cause: 'unknown', file: 'web/views/status.js', line: 9, function: 'render' }, opts));
 });
 
-test('the cause words are the codes of the fault list plus the send-back words, and the app lists hold the same words', () => {
+test('the cause words are the codes of the fault list plus the send-back words, and the app list adds one word for each app-only kind', () => {
   const f = ALLOWLIST.events.engine_fault.fields, a = ALLOWLIST.events.app_fault.fields;
   assert.deepEqual(f.cause.values, codes);
-  for (const k of ['cause', 'origin', 'error_name', 'error_code']) assert.deepEqual(a[k].values, f[k].values, k);
+  const appOnly = ['shown', 'onboarding', 'engine_crash', 'engine_exit', 'node', 'start', 'port', 'missing', 'update'];
+  assert.deepEqual(a.cause.values, [...f.cause.values, ...appOnly], 'cause');
+  for (const k of ['origin', 'error_name', 'error_code']) assert.deepEqual(a[k].values, f[k].values, k);
 });
