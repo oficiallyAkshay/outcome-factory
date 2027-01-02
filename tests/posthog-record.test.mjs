@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { auditPosthog } from '../src/end-checks.mjs';
 import { owed, titleOf } from '../src/posthog-audit.mjs';
-import { givenText, keepPosthog, reportsNow, recordsAll, auditReads, rootTickets, stayedGone, FIRST_FROM, LATE, NO_READ } from '../src/posthog-record.mjs';
+import { givenText, keepPosthog, reportsNow, reportsLines, reportsDetail, recordsAll, auditReads, rootTickets, stayedGone, FIRST_FROM, LATE, NO_READ } from '../src/posthog-record.mjs';
 import { COUNTED_REPOS as COUNTED_FOR_OWNER } from '../src/posthog-record.mjs';
 const O = COUNTED_FOR_OWNER[0].split('/')[0]; // the owner's name on GitHub
 
@@ -191,4 +191,21 @@ test('a PostHog audit that gives no posthog object goes back once; a second resu
   assert.equal(typeof second.back.settle, 'function', 'a second result settles into the fallback');
   second.back.settle();
   assert.equal(recordsAll(db)[0].body.gap, NO_READ);
+});
+
+test('the 2 on the report check is the 2 counted repositories with no record: a held audit leaves both, a no-read record of each brings it to 0', () => {
+  const db = open(':memory:');
+  const info = { engine: { github: ENGINE }, app: { github: MAC } };
+  // The first audit of the Mac app's repository waits on an unfinished fix ticket, so it runs no read and keeps no record.
+  db.upsertTicket({ id: 'FIX-1', source: 's', job: 'build', intent: 'open', title: 'Fix the fault that stopped the audit', repo: 'app' });
+  db.upsertTicket({ id: 'AUD-1', source: 's', job: 'audit', intent: 'open', title: titleOf('app'), repo: 'app', blockers: ['FIX-1'] });
+  const now = Date.parse(day(5));
+  assert.equal(reportsNow(db, now), 2, 'no record for either repository: 2, with no bad report among them');
+  assert.deepEqual(reportsLines(db, now, info).slice(1), [`record: ${ENGINE} has no record yet`, `record: ${MAC} has no record yet`]);
+  assert.deepEqual(owed(db, info, now).map(o => o.key).sort(), ['app', 'engine'], 'the held audit stands for no audit, so a new one is owed for each');
+  // Each new audit ends with no read: its record is kept with complete false, and the count reads 0 with its gap named.
+  for (const [i, repo] of [ENGINE, MAC].entries()) keepPosthog(db, { ticket: 'AUD-1', run: `AUD-1#${i}`, repo, posthog: undefined, now: day(5) });
+  assert.equal(reportsNow(db, now), 0);
+  assert.deepEqual(reportsLines(db, now, info), ['0']);
+  assert.ok(reportsDetail(db, now)[0].startsWith('reports: 0 bad reports, 0 mixed groups, 0 silent senders'));
 });

@@ -5,7 +5,7 @@ outcome-factory faults --hours <n> --untyped|--unknown [--config <file>]
 outcome-factory faults --audit-reads|--root-tickets|--stayed-gone|--fixes-held [--config <file>]
 ```
 
-`faults --untyped` prints one number: how many records of broken steps, fix tickets and events lack their type or their evidence. The goal is 0. With `--list`, a counted repository that no repository of the board matches adds a line `board: no repository of the board matches <name>`; it does not change the number. This shows a rename, after which no audit of that repository is filed. It reads the database and changes nothing. `--hours` is the window; with no number it is 24.
+`faults --untyped` prints one number: how many records of broken steps, fix tickets and events lack their type or their evidence. The goal is 0. With `--list`, a counted repository that no repository of the board matches adds a line `board: no repository of the board matches <name>`; it does not change the number. This shows a rename, after which no audit of that repository is filed. It reads the database and changes nothing; when the database the settings name does not exist it prints nothing, says so on stderr and exits 1, because an empty board would read 2. `--hours` is the window; with no number it is 24.
 
 The number adds four parts.
 
