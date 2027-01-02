@@ -44,8 +44,8 @@ export async function plantedPress(db, drive, now = () => db.now(), pick = null)
   const page = chosen ? { ...chosen.page, behind: chosen.behind } : null;
   let id = null, ended = false;
   const start = version => { if (id) return; id = pressStart(db, { kind, id: open, place: where, held, ...(page ? { page } : {}), ...(version ? { version } : {}) }, now()).id; };
-  const end = (outcome, reason, picture) => { if (id && !ended) { ended = true; pressEnd(db, id, { outcome, reason, picture }, now()); } };
-  try { await drive({ kind, place: where, held, fromClosed, holdMs: HOLD_MS, closed, open, start, end, ...(chosen?.dir ? { pageDir: chosen.dir } : {}) }); }
+  const end = (outcome, reason, picture, at) => { if (id && !ended) { ended = true; pressEnd(db, id, { outcome, reason, picture }, at ?? now()); } };
+  try { await drive({ kind, place: where, held, fromClosed, holdMs: HOLD_MS, closed, open, start, end, now, ...(chosen?.dir ? { pageDir: chosen.dir } : {}) }); }
   catch (e) { if (!id) start(); const error = String(e?.message ?? e).split('\n')[0]; end('failed', error); return { id, kind, place: where, held, fromClosed, error }; }
   if (!id) start();
   end('failed');
@@ -95,12 +95,15 @@ export function browserDrive({ url, chrome = chromePath(), selectors = {}, load 
       const version = await page.$eval(s.version, el => el.getAttribute(VERSION_ATTR)).catch(() => undefined);
       ctx.start(version);
       await page.click(s.chat);
-      const hit = await Promise.race([page.waitForSelector(s.field, { timeout: 10_000 }).then(() => 'field'), page.waitForSelector(s.note, { timeout: 10_000 }).then(() => 'note')]).catch(() => 'none');
-      if (hit === 'note') return ctx.end('closed');
+      // Only a shown element counts: a field or note that sits hidden in the page is no working chat. The time of the press is when the field
+      // showed, not when the text was typed and Send was read: typing on a busy machine is no part of the field opening.
+      const hit = await Promise.race([page.waitForSelector(s.field, { visible: true, timeout: 10_000 }).then(() => 'field'), page.waitForSelector(s.note, { visible: true, timeout: 10_000 }).then(() => 'note')]).catch(() => 'none');
+      const shownAt = ctx.now?.();
+      if (hit === 'note') return ctx.end('closed', undefined, undefined, shownAt);
       if (hit !== 'field') return ctx.end('failed', 'no field within 10 seconds', await keep());
       await page.type(s.field, 'planted press');
       const on = await page.$eval(s.send, el => !el.disabled).catch(() => false);
-      if (on) ctx.end('ready'); // Send is never pressed
+      if (on) ctx.end('ready', undefined, undefined, shownAt); // Send is never pressed
       else ctx.end('failed', 'Send stayed off after the text was typed', await keep());
     } catch (e) {
       const picture = await keep();
