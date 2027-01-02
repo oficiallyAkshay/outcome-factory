@@ -176,6 +176,25 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     lockPending(c) { const e = peek(c); return !!e.record && (!!e.record.lock || e.lockedAt > e.record.at); },
     // A failed record rests a day before the next trial; one a database lock caused rests LOCK_REST_MS.
     rests(c) { const r = peek(c).record; return r?.result === 'failed' && now() - r.at < (r.lock ? LOCK_REST_MS : DAY_MS); },
+    // Why a change is not the one that answers now, in words (null when it is): the owner's off, no record, a failed or stale record, a
+    // difference that no newer pass has followed, or a switch that stands off. The reader's window rows say `reader-off`; this says why.
+    whyOff(c) {
+      const e = peek(c), r = e.record;
+      if (guard.active(c)) return null;
+      if (e.override === 'off') return 'the owner turned it off';
+      if (!r) return 'no trial has run yet, so there is no record';
+      if (r.result !== 'passed') return `the last trial failed (${r.checks ?? 0} check(s), ${r.mismatches ?? 0} difference(s)${r.stopped ? `, stopped: ${String(r.stopped).slice(0, 80)}` : ''}${r.error ? `, ${String(r.error).slice(0, 80)}` : ''})${guard.rests(c) ? ', and it rests before the next one' : ''}`;
+      if (!valid(c)) return 'its passed record is for other files than the engine holds now';
+      if (e.differedAt > r.at) return `a difference from a full read turned it off after the last passed trial${e.switchOffs?.at(-1)?.why ? `: ${e.switchOffs.at(-1).why}` : ''}`;
+      return `a passed record stands and it is switched off${e.switchOffs?.at(-1)?.why ? `: ${e.switchOffs.at(-1).why}` : ''}`;
+    },
+    // What a reader of the engine's answers needs to see of a change: its switch, its record, its newest reasons, and why it is off.
+    summary(c) {
+      const e = peek(c), r = e.record;
+      return { on: guard.active(c), switched: !!e.on, valid: valid(c), override: e.override ?? null, why: guard.whyOff(c), rests: guard.rests(c),
+        record: r ? { result: r.result, at: r.at, checks: r.checks ?? 0, mismatches: r.mismatches ?? 0, ...(r.error && { error: String(r.error).slice(0, 200) }), ...(r.stopped && { stopped: String(r.stopped).slice(0, 200) }), ...(r.lock && { lock: true }) } : null,
+        differedAt: e.differedAt ?? null, switchOffs: (e.switchOffs ?? []).slice(-5), readings: e.readings.slice(-3).map(x => ({ ok: x.ok, at: x.at, detail: String(x.detail ?? '').slice(0, 160) })) };
+    },
     // A fault after the switch: the old way is back at the next read, with no restart, and one alarm is raised.
     fault(c, e) {
       if (isLock(e)) { guard.skip(c, e); return false; } // retried at the next read: a lock is no fault of the change
