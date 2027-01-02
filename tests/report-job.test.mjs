@@ -13,7 +13,7 @@ import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing, rulings, fillFacts } from '../src/report.mjs';
-import { filed } from './fixtures/filed.mjs';
+import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -29,13 +29,15 @@ const full = id => ({ outcome: id, kind: 'full', at: '2026-12-11T12:00:00Z', ach
   impact: [{ label: 'Downloads from npm', value: 12, unit: 'downloads', source: { kind: 'npm', ref: 'pkg' }, read: '2026-12-11T12:00:00Z' }] });
 const short = id => ({ outcome: id, kind: 'short', at: '2026-12-11T12:00:00Z', why: 'The owner cancelled it.', done: ['The plan.'], left: ['The build.'] });
 
-// reports: what the report agent answers, in turn (the last one repeats).
+// reports: what the report agent answers, in turn (the last one repeats). A line's proof is its only judge (src/line-proof.mjs): the
+// line's own proof check reads it met once its work is done, and the review that follows closes the outcome.
 function world(reports, { review = 'met' } = {}) {
   const db = open(':memory:');
   const seen = [];
   let n = 0;
   const agent = { run: async ({ ticket, step, outputs }) => {
     if (step.id === 'make') return { status: 'done', result: 'built' };
+    if (step.id === 'read') return { status: 'done', result: 'read', checkIns: outputs.due.proofs.map(p => ({ line: p.line, made: new Date(db.now()).toISOString(), value: true })) };
     if (step.id === 'report') {
       seen.push(outputs.data);
       const r = reports[Math.min(n++, reports.length - 1)];
@@ -45,9 +47,12 @@ function world(reports, { review = 'met' } = {}) {
   } };
   const adapters = { agent };
   const { code, waits } = builtins(adapters);
-  const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD, report: REPORT_RUNBOOK }, code, waits, adapters });
+  const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD, report: REPORT_RUNBOOK, [PROOF_JOB]: structuredClone(PROOF_RUNBOOK) }, code, waits, adapters });
   return { db, c, seen, calls: () => n };
 }
+// The work under line 1, open: the engine builds it, and its done wakes the line's own proof (a ticket already done when the proof was
+// written wakes it only after FIRST_AFTER, src/proof-schedule.mjs).
+const building = db => db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
 async function drive(c, db, until, max = 20) {
   for (let i = 0; i < max && !until(); i++) { await c.tick(); await c.settle(); }
   return until();
@@ -201,7 +206,7 @@ test('a report in a bad shape is sent back once, and the corrected one is saved'
   const { db, c, calls } = world([bad, full]);
   await c.tick();
   db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
-  filed(db, 'G');
+  building(db);
   assert.ok(await drive(c, db, () => db.report('G')));
   assert.equal(calls(), 2);
   const back = db.entries('G', 'instruction').find(e => e.key.startsWith('redo:'));
@@ -226,7 +231,7 @@ test('a report that is bad twice raises an alarm and is never saved', async () =
     const { db, c, calls } = world([bad]);
     await c.tick();
     db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
-    filed(db, 'G');
+    building(db);
     assert.ok(await drive(c, db, () => db.runsOf('G').some(x => x.job === REPORT_JOB && x.state === 'done')));
     assert.equal(calls(), 2, 'one retry');
     assert.equal(db.report('G'), null, 'nothing saved');
@@ -240,7 +245,7 @@ test('the report job runs again for one outcome id through the event, the API ro
   const { db, c } = world([id => ({ ...full(id), achieved: 'First.' }), id => ({ ...full(id), achieved: 'Again.' })]);
   await c.tick();
   db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
-  filed(db, 'G');
+  building(db);
   assert.ok(await drive(c, db, () => db.report('G')));
   assert.equal(db.report('G').achieved, 'First.');
   // The API refuses an open outcome and an unknown id, and queues a closed one.

@@ -19,7 +19,8 @@ import { looksLikeCredential } from '../src/credential-shapes.mjs';
 import { parseList } from './receiver/config-repos.mjs';
 import { connectKeys } from './receiver/keys.mjs';
 import { exec, stateFolder, writeState, REMOTE_MAX_TIMEOUT_MINUTES } from './receiver/lib.mjs';
-import { ensureTools, installed, machineReport, ownTools, toolPaths } from './receiver/mac-tools.mjs';
+import { ensureTools, followsReleases, installed, machineReport, ownTools, toolPaths } from './receiver/mac-tools.mjs';
+import { ensureRelease, readPointer, shimText } from './receiver/mac-swap.mjs';
 
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
@@ -53,7 +54,7 @@ function files(dir, rel = '') {
 		.flatMap(e => e.isDirectory() ? files(dir, path.join(rel, e.name)) : [path.join(rel, e.name)]).sort();
 }
 // The files of ../src that the receiver imports: a version holds its own copy, so it starts with no checkout beside it.
-export const SHARED = ['credential-shapes.mjs', 'start-check.mjs'];
+export const SHARED = ['act-words.mjs', 'credential-shapes.mjs', 'start-check.mjs'];
 // The files the browser module (src/receiver-browser.mjs) needs, read from what it imports, so a new import cannot be missed: each file of
 // its imports, as a path from the repository folder, then package.json and the schemas (a folder the code reads whole). Nothing when the
 // module is not beside the cell.
@@ -223,6 +224,11 @@ export function createMac({
 		try {
 			await withDrained(c, async () => {
 				const failed = await ensureTools({ root, list, run, env, node, arch, toolRepos: c.toolRepos });
+				if (followsReleases(list, 'poolshark')) {
+					// The release in use stays when it passes; else the newest release of the major is installed and checked first.
+					if (!c.toolRepos?.poolshark) failed.push('poolshark: the settings name no toolRepos.poolshark');
+					else await ensureRelease({ stateDir: p.state, repo: c.toolRepos.poolshark, major: list.macPoolshark.major, min: list.macPoolshark.min, env, run }).catch(e => failed.push(`poolshark: ${e.message}`));
+				}
 				if (failed.length) throw new Error(`the update failed and the old version stays: ${failed.join('; ')}`);
 				flip(name);
 			});
@@ -329,7 +335,14 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	stateFolder(p.bin);
 	for (const name of ['claude', 'gitleaks', 'chromium']) if (tools[name]) fs.symlinkSync(tools[name], path.join(p.bin, name));
 	const q = s => `'${s.replaceAll("'", "'\\''")}'`;
-	if (tools.poolshark) fs.writeFileSync(path.join(p.bin, 'poolshark'), `#!/bin/sh\nexec ${q(node)} ${q(tools.poolshark)} "$@"\n`, { mode: 0o700 });
+	const list = JSON.parse(fs.readFileSync(path.join(version, 'tools.json'), 'utf8'));
+	// A pin by major version: the shim runs the release the job service took last (poolshark-use.json), and the service rewrites it when it takes a newer one.
+	const use = followsReleases(list, 'poolshark') ? readPointer(p.state) : null;
+	if (use) {
+		const cli = fs.realpathSync(use.command[0]);
+		tools.poolshark = cli;
+		fs.writeFileSync(path.join(p.bin, 'poolshark'), shimText({ version: use.version, command: [node, cli] }), { mode: 0o700 });
+	} else if (tools.poolshark) fs.writeFileSync(path.join(p.bin, 'poolshark'), `#!/bin/sh\nexec ${q(node)} ${q(tools.poolshark)} "$@"\n`, { mode: 0o700 });
 
 	const git = [['user.name', 'Outcome Factory'], ['user.email', 'noreply@outcome-factory.invalid'], ['credential.https://github.com.helper', ''], ['credential.https://github.com.helper', '!gh auth git-credential']];
 	const out = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_|GH_TOKEN$|GIT_)/.test(k)));
@@ -342,6 +355,9 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),
 		RUSTUP_HOME: tools.rustup ?? env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),
 		...(tools.browsers ? { PLAYWRIGHT_BROWSERS_PATH: tools.browsers } : {}),
+		...(tools.poolshark ? { POOLSHARK_CLI: tools.poolshark } : {}),
+		...(use ? { CELL_POOLSHARK_SHIM: path.join(p.bin, 'poolshark') } : {}),
+		...(c.toolRepos?.poolshark ? { CELL_POOLSHARK_REPO: c.toolRepos.poolshark } : {}),
 		...(tools.spillproof ? { SPILLPROOF_CLI: tools.spillproof, SPILLPROOF_HOME: path.join(p.state, 'spillproof') } : {}),
 		...(c.ghTokenItem ? { GH_TOKEN: got[c.ghTokenItem] } : {}),
 		...(hashes ? { CELL_SPILLPROOF_HASHES: hashes } : {}),
@@ -372,17 +388,26 @@ export async function serve({ root, version = SOURCE, spawn = nodeSpawn, signals
 	mark(false);
 	// Its own process group: when this process ends at a change of version, launchd leaves the receiver to finish its jobs.
 	const child = spawn(process.execPath, [path.join(version, 'receiver', 'main.mjs')], { env, stdio: 'inherit', detached: true });
-	const forward = () => child.kill('SIGTERM');
 	let look;
 	const sock = path.join(p.state, 'retiring', `${child.pid}.sock`);
+	let forward;
 	const code = await new Promise(resolve => {
-		// A change of version: the receiver steps aside, and this process ends once its own socket shows the port is free.
-		const step = () => {
-			child.kill('SIGUSR2');
-			signals.off('SIGTERM', forward);
+		// The receiver steps aside, and this process ends once its own socket shows the port is free: launchd then starts the next
+		// service at once, and the jobs of this one run on.
+		const wait = () => {
+			clearInterval(look);
 			look = setInterval(() => { if (fs.existsSync(sock)) resolve(0); }, pollMs);
 			setTimeout(() => resolve(0), 10_000).unref();
 		};
+		// A change of version.
+		const step = () => {
+			child.kill('SIGUSR2');
+			signals.off('SIGTERM', forward);
+			signals.off('SIGINT', forward);
+			wait();
+		};
+		// An ordinary stop: the receiver hands over at its first stop signal, and a second one stops its jobs.
+		forward = () => { child.kill('SIGTERM'); wait(); };
 		signals.on('SIGTERM', forward);
 		signals.on('SIGINT', forward);
 		signals.on('SIGUSR2', step);

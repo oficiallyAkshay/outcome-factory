@@ -78,6 +78,7 @@ test('selector candidates', () => {
 });
 
 import { noEvidence } from '../src/proof-check.mjs';
+import { reasonsOf } from '../src/proof-write.mjs';
 import { evidenceNamed } from '../src/proof-convert.mjs';
 
 const bare = (text, question = 'Is it fine?') => ({ ...judged, source: { type: 'judged-text', text, question } });
@@ -165,4 +166,85 @@ test('a number reworded as a judged yes ends with a typed proof or a reason', as
   assert.equal(db.lines('G')[0].proof.source.type, 'github-query');
   assert.equal(db.lines('G')[0].proof.target.number, 1);
   assert.equal(judgedNumbers(db).total, 0);
+});
+
+test('the scheduled pass builds a Linear tracker from the descriptor list and comments on it', async () => {
+  const { convertPass, convertTracker } = await import('../src/proof-convert.mjs');
+  const made = convertTracker({ kind: 'linear', team: 'T', apiKey: 'k' });
+  assert.equal(typeof made.comment, 'function');
+  assert.equal(convertTracker({ kind: 'local' }), null);
+  assert.equal(convertTracker(undefined), null);
+  const db = board([gh(), cmd]);
+  const seen = [];
+  const r = await convertPass(db, () => ({ kind: 'linear', team: 'T', parentJob: 'review' }), { ctx: ctx('[1,2,3]'), build: c => { seen.push(c.kind); return { comment: async () => {} }; } })();
+  assert.deepEqual(seen, ['linear']);
+  assert.equal(typeof r.stored, 'number');
+});
+
+test('a throw in the scheduled pass raises the proofConvert alarm', async () => {
+  const { convertPass } = await import('../src/proof-convert.mjs');
+  const db = board([gh(), cmd]);
+  const pass = convertPass(db, () => { throw new Error('boom'); });
+  const real = Date.now; let t = real();
+  Date.now = () => t;
+  try { for (let i = 0; i < 3; i++) { await assert.rejects(pass(), /boom/); t += 6 * 3600_000; } } finally { Date.now = real; }
+  assert.ok(db.alarms().some(a => a.key === 'engine:proofConvert'), JSON.stringify(db.alarms()));
+});
+
+// The audit's `still` part: a judged-text proof with a number target, and a typed source with no selector.
+const some = { comparison: '>=', number: 1, unit: 'count' };
+const ghSome = (select = '') => ({ ...gh(select), target: some });
+const judgedNumber = { ...judged, target: { comparison: '>=', number: 3, unit: 'count' } };
+const reasonOf = (db, i) => [...(JSON.parse(JSON.stringify(Object.fromEntries(reasonsOf(db, 'G'))))) && reasonsOf(db, 'G').values()][i];
+
+test('a judged-text proof with a number target and no typed source gets a reason that names the source and what code lacks', async () => {
+  const db = board([judgedNumber]);
+  db.addCheckIns('G', 1, [{ value: 3, made: 1000, saw: 'three' }]);
+  assert.equal(judgedNumbers(db).still, 1);
+  const r = await convertOldProofs(db, { apply: true, ctx: ctx('[1,2,3]') });
+  assert.equal(r.reasoned, 1);
+  const why = [...reasonsOf(db, 'G').values()][0];
+  assert.match(why, /judged-text/);
+  assert.match(why, /selector/);
+  assert.deepEqual(db.lines('G')[0].proof.target, judgedNumber.target, 'the number target stays a number');
+  assert.equal(db.lines('G')[0].proof.source.type, 'judged-text');
+  assert.equal(judgedNumbers(db).total, 0);
+});
+
+test('a judged-text number proof that an edit moved off a typed source gets the typed source with a selector for the agent reading', async () => {
+  const db = board([ghSome('count:')]);
+  db.addCheckIns('G', 1, [{ value: 3, made: 1000, saw: 'three' }]);
+  db.setTypedProof('G', 1, judgedNumber);
+  assert.equal(typeof db.lines('G')[0].proof.target, 'object');
+  const r = await convertOldProofs(db, { apply: true, ctx: ctx('[1,2,3]') });
+  const l = db.lines('G')[0];
+  assert.equal(r.restored, 1);
+  assert.equal(l.proof.source.type, 'github-query');
+  assert.equal(l.proof.source.select, 'count:');
+  assert.deepEqual(l.proof.target, judgedNumber.target);
+  assert.equal(judgedNumbers(db).total, 0);
+});
+
+test('a typed proof with no selector gets one that gives the agent reading, or a reason that names the selector', async () => {
+  const db = board([ghSome(), ghSome()]);
+  db.addCheckIns('G', 1, [{ value: 3, made: 1000, saw: 'three' }]);
+  db.addCheckIns('G', 2, [{ value: 9, made: 1000, saw: 'nine' }]);
+  assert.equal(judgedNumbers(db).still, 2);
+  const dry = await convertOldProofs(db, { ctx: ctx('[1,2,3]') });
+  assert.equal(dry.restored + dry.reasoned, 2);
+  assert.equal(judgedNumbers(db).still, 2, 'a dry run writes nothing');
+  const r = await convertOldProofs(db, { apply: true, ctx: ctx('[1,2,3]') });
+  assert.equal(r.restored, 1);
+  assert.equal(r.reasoned, 1);
+  assert.equal(db.lines('G')[0].proof.source.select, 'count:');
+  assert.match([...reasonsOf(db, 'G').values()][0], /github-query source has no selector/);
+  assert.equal(judgedNumbers(db).total, 0);
+});
+
+test('the still rows are named in the report ticket comment', async () => {
+  const db = board([judgedNumber]);
+  const posts = [];
+  await convertOldProofs(db, { apply: true, ctx: ctx(''), comment: async (t, text) => posts.push({ t, text }) });
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].text, /G line 1: Line 1\. Code lacks: .*judged-text/);
 });

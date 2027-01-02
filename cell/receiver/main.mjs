@@ -17,8 +17,9 @@ import { sheet } from './sheet.mjs';
 import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFailures } from './checks.mjs';
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
-import { receiverRepos } from './config-repos.mjs';
+import { pushRules, receiverRepos } from './config-repos.mjs';
 import { installPoolshark } from './poolshark.mjs';
+import { createSwap } from './mac-swap.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
 import os from 'node:os';
 import { startCheck } from '../../src/start-check.mjs';
@@ -45,9 +46,9 @@ const onPath = (name, env) => String(env.PATH ?? '').split(path.delimiter).map(d
 export function browserJobOf(env) {
 	let browser = null; try { browser = JSON.parse(env.CELL_BROWSER || 'null'); } catch { /* none */ }
 	// The browser code is the engine's, and the image of a Railway cell holds none of it: a Mac names its file in CELL_BROWSER_MODULE (cell/mac.mjs).
-	return async ({ request }) => {
+	return async ({ request, signal }) => {
 		if (!browser || !env.CELL_BROWSER_MODULE) return { ok: false, code: 'browser-down', reason: 'no worker browser is set up on this Mac' };
-		return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).startBrowserJob({ browser, request, stateDir: browserStateDir(env) });
+		return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).startBrowserJob({ browser, request, stateDir: browserStateDir(env), signal });
 	};
 }
 
@@ -57,6 +58,31 @@ export async function keepBrowserOf(env, log) {
 	if (!browser?.app || !env.CELL_BROWSER_MODULE) return null;
 	try { return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).keepBrowser({ browser, stateDir: browserStateDir(env), log: text => log(text) }); }
 	catch (e) { log(`the browser check could not start: ${e?.message ?? e}`); return null; }
+}
+
+/** Calls onGone once the parent process is no longer the one that started this one (the process id of the parent changes when it ends). */
+export function watchParent({ ppid, onGone, pollMs = 1000 }) {
+	const first = ppid();
+	const timer = setInterval(() => { if (ppid() !== first) { clearInterval(timer); onGone(); } }, pollMs);
+	return timer;
+}
+
+/**
+ * Resolves when the service is to close. A Mac hands over at the first stop: the port is freed at once, the running jobs go on and keep
+ * their folders, and a new service takes new jobs while they end. A second stop stops the running jobs. A Linux cell has no second
+ * service, so it drains and keeps the port. SIGUSR2 (a change of version) and the end of the launcher hand over the same way.
+ */
+export function handleStops({ service, machine, proc = process, ppid = () => process.ppid, pollMs = 1000 }) {
+	return new Promise(resolve => {
+		let signals = 0, handed = false, watch = null;
+		const hand = () => { clearInterval(watch); if (!handed) { handed = true; service.retire().then(resolve); } };
+		const stop = () => { if (signals++) service.stopAll(); else if (machine) hand(); else service.drain().then(resolve); };
+		proc.on('SIGUSR2', hand);
+		proc.on('SIGTERM', stop);
+		proc.on('SIGINT', stop);
+		// Its launcher is gone (ended, or killed with no signal to pass on): hand over all the same, or the port stays taken.
+		if (machine) watch = watchParent({ ppid, onGone: hand, pollMs });
+	});
 }
 
 async function main(env = process.env) {
@@ -101,7 +127,7 @@ async function main(env = process.env) {
 		service: { repos: repoList(env) },
 	};
 	// The checkout's git runs the repository's own pre-push check, so it gets a job's environment, never the receiver's.
-	const checkouts = createCheckouts({ root: scratch, stateDir, exec, screenSettings, env: jobEnv(env) });
+	const checkouts = createCheckouts({ root: scratch, stateDir, exec, screenSettings, pushes: pushRules(env.CELL_CONFIG_REPOS), env: jobEnv(env) });
 	if (!retiring(path.join(stateDir, 'retiring')).length) await checkouts.sweep();
 
 	const provider = keyProvider(env);
@@ -121,24 +147,20 @@ async function main(env = process.env) {
 	const health = async () => [...await preflight(), ...await keyFailures({ provider })];
 
 	// A Mac updates its copies itself; a Linux cell asks the root step that start.sh runs beside this process, and waits for its first ones.
+	// A Mac takes new releases of its Pool Shark's major version by itself; a Linux cell took its version above, at its start.
+	const swap = machine && env.POOLSHARK_CLI && env.CELL_POOLSHARK_REPO ? await createSwap({ stateDir, node: process.execPath, cli: env.POOLSHARK_CLI, repo: env.CELL_POOLSHARK_REPO, env: installEnv, shim: env.CELL_POOLSHARK_SHIM || null, log }) : null;
 	const pins = receiverRepos({ text: env.CELL_CONFIG_REPOS, mac: machine, env: jobEnv(env), log });
 	await pins?.start();
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), browserJob: browserJobOf(env), secrets: login.secrets, lender, pins, log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), swap, poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), browserJob: browserJobOf(env), secrets: login.secrets, lender, pins, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
 	const keeper = await keepBrowserOf(env, log);
-	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
-	// The first stop signal drains; a second one stops the running jobs.
-	await new Promise(resolve => {
-		let signals = 0;
-		const stop = () => { if (signals++) service.stopAll(); else service.drain().then(resolve); };
-		// A change of version: this receiver steps aside and goes on with its own jobs, and a new one takes the port.
-		process.on('SIGUSR2', () => { service.retire().then(resolve); });
-		process.on('SIGTERM', stop);
-		process.on('SIGINT', stop);
-	});
+	swap?.start();
+	log(`job service listening on ${port}${(swap?.version() ?? poolshark.version) ? `, Pool Shark ${swap?.version() ?? poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
+	await handleStops({ service, machine });
 	keeper?.stop();
+	swap?.stop();
 	pins?.stop();
 	await service.close();
 	return 0;

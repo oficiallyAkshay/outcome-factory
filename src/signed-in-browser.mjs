@@ -5,10 +5,10 @@
 // --user-data-dir, and refuses unless the folder is exactly the configured one (another Chrome on that port is another person's).
 import { execFile as execFileCb, execFileSync, spawn } from 'node:child_process';
 import { connect } from 'node:net';
-import { readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync, readdirSync, statSync, renameSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { homedir, hostname } from 'node:os';
-import { resolve, dirname, join, basename, relative, isAbsolute } from 'node:path';
+import { resolve, dirname, join, basename, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
@@ -16,7 +16,7 @@ import { debugPortFlag } from './cdp-link.mjs';
 import { keeperOrder, KEEPER_VERSION } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
-import { alive } from './proc-start.mjs';
+import { alive, startOf } from './proc-start.mjs';
 import { readMarkers, cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
 
 const execFileP = promisify(execFileCb);
@@ -112,7 +112,7 @@ function signInCause(all) {
 // { pid, at, used }. A browser the engine started has a record; one already running has none and is never ended.
 export const idleMs = 30 * 60_000;
 export const recordFile = ({ port, profileDir } = {}, home = homedir()) => resolve(expand(profileDir, home), '..', `.of-browser-${port}.json`);
-const readRecord = file => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return Number.isInteger(r?.pid) ? r : null; } catch { return null; } };
+export const readRecord = file => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return Number.isInteger(r?.pid) ? r : null; } catch { return null; } };
 
 // The worker's browser: Chrome for Testing on a data folder of its own, `<browser folder>/worker`, never the owner's profile or Chrome.
 export const workerDir = (browser, home = homedir()) => join(resolve(expand(browser.profileDir, home), '..'), 'worker');
@@ -131,7 +131,7 @@ export const isWorker = (pid, dir, ps = psSync) => sameDir(parseUserDataDir(ps(p
 
 function startProcess(app, args, home) {
   // Out of the job's tag and group: the job's watcher ends everything that carries the tag, and this browser outlives the job.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG' && k !== 'OF_WATCHER'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG'));
   const child = spawn(expand(app, home), args, { detached: true, stdio: 'ignore', env });
   child.on('error', () => {});
   child.unref();
@@ -252,7 +252,7 @@ async function endOldBrowser(check, browser, { home = homedir(), kill = process.
   const { pid, dir } = check;
   if (!Number.isInteger(pid) || typeof dir !== 'string' || !dir) return false;
   const inside = relative(browserFolder(browser, home), resolve(dir));
-  if (!inside || inside.startsWith('..') || isAbsolute(inside) || sameDir(dir, browser.profileDir)) return false;
+  if (!inside || inside.startsWith('..') || isAbsolute(inside) || inside.split(sep)[0] === 'jobs' || sameDir(dir, browser.profileDir)) return false; // a job's own browser is its job's
   try { kill(pid, 'SIGTERM'); } catch {}
   const t0 = now();
   for (let killed = false; isAlive(pid); await sleep(stepMs)) {
@@ -330,13 +330,15 @@ const KEEPER = join(dirname(fileURLToPath(import.meta.url)), 'keeper.mjs');
 const isKeeper = (pid, ps = psSync) => /keeper\.mjs/.test(ps(pid));
 function endKeeper(r, ps, kill) { const k = r?.keeper?.pid; if (k && alive(k) && isKeeper(k, ps)) { try { kill(k, 'SIGTERM'); } catch {} } }
 function startKeeperProcess(args) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG' && k !== 'OF_WATCHER'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG'));
   const child = spawn(process.execPath, [KEEPER, JSON.stringify(args)], { detached: true, stdio: 'ignore', env });
   child.on('error', () => {}); child.unref();
   return child;
 }
 // The keeper of the running worker browser, started now when there is none (a browser the engine did not start has no record: null).
-export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetch, ps = psSync, waitMs = 10_000, stepMs = 100, startKeeper = startKeeperProcess, kill = process.kill.bind(process), order = keeperOrder, version = KEEPER_VERSION } = {}) {
+// `relayPort`: the port its relay must take (a job's browser that starts again); `items`: its file of the items runs made; `counts`: the file of the
+// named changes sent for the job's ticket.
+export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetch, ps = psSync, waitMs = 10_000, stepMs = 100, startKeeper = startKeeperProcess, kill = process.kill.bind(process), order = keeperOrder, version = KEEPER_VERSION, relayPort, items, counts } = {}) {
   const file = recordFile(browser, home), r = readRecord(file);
   if (!r || !alive(r.pid)) return null;
   if (r.keeper && alive(r.keeper.pid) && isKeeper(r.keeper.pid, ps)) {
@@ -351,7 +353,7 @@ export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetc
   const http = `http://127.0.0.1:${browser.port}`;
   const ws = (await (await fetchImpl(`${http}/json/version`)).json())?.webSocketDebuggerUrl;
   if (!ws) return null;
-  startKeeper({ ws, http, record: file, chromePid: r.pid, dir: workerDir(browser, home), downloads: join(browserFolder(browser, home), 'downloads') });
+  startKeeper({ ws, http, record: file, chromePid: r.pid, dir: workerDir(browser, home), downloads: join(browserFolder(browser, home), 'downloads'), ...(relayPort && { relayPort }), ...(items && { items }), ...(counts && { counts }) });
   for (let t = 0; t < waitMs; t += stepMs) { const k = readRecord(file)?.keeper; if (k && alive(k.pid)) return k; await sleep(stepMs); }
   throw down('its keeper did not start');
 }
@@ -386,7 +388,8 @@ async function relayEnv(browser, id, { cookies, ...deps }) {
   if (!g.fault && g.guard == null) g = await plantLook(browser, k, 'start', id, deps);
   if (g.fault || g.guard === 'fail') { endWorker(browser, deps); throw down(`the write block let a planted change through (route ${g.route ?? 'none'})${g.fault ? `: ${g.fault}` : ''}`); }
   if (deps.policy) await keeperOrder(k, 'policy', { runId: id, policy: deps.policy }, deps);
-  const { cdp } = await keeperOrder(k, 'register', { runId: id }, deps);
+  await deps.beforeRegister?.(); // a browser that starts again is proven before its run can reach it
+  const { cdp } = await keeperOrder(k, 'register', { runId: id, ...(deps.key && { key: deps.key }) }, deps);
   return { OF_BROWSER_CDP: cdp };
 }
 
@@ -395,9 +398,12 @@ function touch(file, now) { const r = readRecord(file); if (r) { try { writeFile
 // The apps a ticket's browser block names, and the hosts the settings give them (`hosts`, else the host of `address`).
 export const appsOf = body => { const r = readBrowser(body); return r.found && !r.fault && Array.isArray(r.value?.apps) ? r.value.apps : []; };
 // What an agent with the browser is told of each app its ticket names: the name and the address, from the settings of the Mac it runs on.
-export const appsNote = (browser, body) => {
-  const lines = appsOf(body).filter(a => browser?.apps?.[a]?.address).map(a => `${a} is at ${browser.apps[a].address}`);
-  return lines.length ? `The apps of this ticket and where they are: ${lines.join('; ')}. Open each at its address; never ask the owner for it.\n` : '';
+// `open`: the job gets a browser of its own, proven signed in before its agent starts (src/job-browser.mjs); said first, only for an app with a signed-in mark.
+export const appsNote = (browser, body, { open = false } = {}) => {
+  const apps = appsOf(body);
+  const first = open && apps.some(a => browser?.apps?.[a]?.signedIn) ? 'Your browser is open and signed in: its address is in OF_BROWSER_CDP.\n' : '';
+  const lines = apps.filter(a => browser?.apps?.[a]?.address).map(a => `${a} is at ${browser.apps[a].address}`);
+  return first + (lines.length ? `The apps of this ticket and where they are: ${lines.join('; ')}. Open each at its address; never ask the owner for it.\n` : '');
 };
 export const hostsOf = (apps, names) => [...new Set(names.flatMap(n => {
   const a = apps?.[n];
@@ -414,7 +420,7 @@ export function writePolicy(browser, body, ticket, { engine = [] } = {}) {
   for (const [name, a] of Object.entries(browser?.apps ?? {})) {
     let hosts = Array.isArray(a?.hosts) ? a.hosts : [];
     if (!hosts.length) { try { hosts = [new URL(a.address).host]; } catch { hosts = []; } }
-    apps[name] = { hosts, reads: a?.reads ?? [], keepAlive: a?.keepAlive ?? [], wsReads: !!a?.wsReads };
+    apps[name] = { hosts, address: a?.address ?? null, reads: a?.reads ?? [], keepAlive: a?.keepAlive ?? [], wsReads: !!a?.wsReads, ...(a?.ownItem && { ownItem: a.ownItem }), ...(Array.isArray(a?.pretend) && { pretend: a.pretend }) };
   }
   const changes = (Array.isArray(block.changes) ? block.changes : []).filter(c => apps[c?.app]);
   return { ticket: ticket ?? null, apps, engine, changes, refusedSites: browser?.refusedSites ?? [] };
@@ -439,13 +445,6 @@ export function cookieSource(browser, names, { importer = importCookies, stateDi
     return got;
   };
 }
-// Which start of the worker's browser a run began on: the record's pid and time. A later stamp that differs (or none) means it restarted.
-export const workerStamp = (browser, home = homedir()) => { const r = browser?.profileDir ? readRecord(recordFile(browser, home)) : null; return r ? `${r.pid}:${r.at}` : null; };
-export const restarted = (began, now) => !!began && began !== now;
-
-// A run marks the browser used (at its start, while it runs, and at its end).
-export const markUsed = (browser, { home = homedir(), now = Date.now } = {}) => { if (browser?.app && browser.profileDir) touch(recordFile(browser, home), now); };
-
 // Why the routine check closed the browser to new runs, or null (the note is in the state folder, beside browser-starts.jsonl).
 export function closedWhy(browser, deps = {}) {
   try { return JSON.parse(readFileSync(join(dirname(startsFile({ ...deps, browser })), 'browser-closed.json'), 'utf8')).why ?? null; } catch { return null; }
@@ -539,6 +538,15 @@ export async function reapBrowser(browser, { force = false, idle = idleMs, home 
   return true;
 }
 
+// Ends a browser and its keeper at once, at a job's end or before it starts again: the keeper with SIGKILL (a frozen one hears nothing else),
+// only when its command line names this folder, and the browser only when its --user-data-dir proves it ours. The folders are the caller's.
+export async function endNow(browser, { home = homedir(), ps = psSync, kill = process.kill.bind(process), list = psList, isAlive = alive, limit = endWaitMs } = {}) {
+  const file = recordFile(browser, home), r = readRecord(file), dir = workerDir(browser, home), k = r?.keeper?.pid;
+  if (k && isAlive(k) && isKeeper(k, ps) && String(ps(k)).includes(dir)) { try { kill(k, 'SIGKILL'); } catch {} await untilEnded([k], limit, isAlive); }
+  await endProcesses(r && isAlive(r.pid) && isWorker(r.pid, dir, ps) ? r.pid : null, dir, { kill, list, isAlive, limit });
+  rmSync(file, { force: true });
+}
+
 // --- Tabs that jobs leave open -----------------------------------------------------------------------------------------
 // A job that leaves a page of its local app open keeps that page running, and costs CPU for as long as the browser lives.
 export const staleTabMs = 60 * 60_000;
@@ -630,7 +638,7 @@ export function browserLine(stateDir) {
 // --- A run's end, the next engine start, and a browser that stops answering ---------------------------------------------------------
 // The apps of the run's block and the hosts the settings give them, as the marker keeps them; `info` is { run, ticket, apps }.
 export const noteRun = (browser, info, { home = homedir(), now = Date.now } = {}) => { if (browser?.app && browser.profileDir && info?.run) writeMarker(browserFolder(browser, home), { ...info, at: now(), started: true }); };
-const orderOf = (browser, home, deps) => async (name, body) => {
+export const orderOf = (browser, home, deps) => async (name, body) => {
   const r = readRecord(recordFile(browser, home));
   if (!r?.keeper || !alive(r.pid)) throw new Error('no keeper');
   return keeperOrder(r.keeper, name, body, deps);
@@ -640,19 +648,68 @@ export async function cleanupRun(browser, info, { home = homedir(), stateDir, no
   if (!browser?.app || !browser.profileDir) return [];
   return cleanRun({ browserDir: browserFolder(browser, home), stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), run: info.run, ticket: info.ticket, apps: info.apps ?? [], hostsOf: n => hostsOf(browser.apps, [n]), started: info.started !== false, end: info.end ?? 'end', order: orderOf(browser, home, deps), now, machine: info.machine, keys: info.keys });
 }
+// --- The folders of the jobs' own browsers (src/job-browser.mjs) ------------------------------------------------------------------------
+export const jobsDir = (browser, home) => join(browserFolder(browser, home), 'jobs');
+export const safeRun = run => String(run).replace(/[^\w.-]/g, '_').replace(/^\.+/, '_').slice(0, 80) || '_';
+// The settings of one job's browser: a data folder of its own under jobs/, and its own port.
+export function jobBrowser(browser, run, { port, home = homedir() } = {}) {
+  return { ...browser, profileDir: join(jobsDir(browser, home), safeRun(run), 'worker'), port };
+}
+export const sameProcess = (pid, born) => alive(pid) && (!born || (startOf(pid) ?? born) === born); // a number used again is another process
+export const jobHostFile = folder => join(folder, 'host.json'); // which process started the job's browser
+const hostOfJob = folder => { try { return JSON.parse(readFileSync(jobHostFile(folder), 'utf8')); } catch { return null; } };
+const ageOf = (path, now) => { try { return now - statSync(path).mtimeMs; } catch { return 0; } };
+// An item a job's run made on a live app and did not remove outlives the job's folder: its record waits in `own-left/` for the next job,
+// whose browser removes it (src/own-item.mjs).
+export function keepItems(browser, home, folder) {
+  try {
+    const file = join(folder, 'own-items.json'), left = join(browserFolder(browser, home), 'own-left');
+    if (!JSON.parse(readFileSync(file, 'utf8')).length) return;
+    mkdirSync(left, { recursive: true });
+    renameSync(file, join(left, `${basename(folder)}-${Date.now()}.json`));
+  } catch { /* no item was made */ }
+}
+// Moves the waiting records into a new job's folder (a rename, so one job takes each); returns how many items it got.
+export function takeItems(browser, home, folder) {
+  const left = join(browserFolder(browser, home), 'own-left'), items = [];
+  let names; try { names = readdirSync(left); } catch { return 0; }
+  for (const name of names) { try { const mine = join(folder, `left-${name}`); renameSync(join(left, name), mine); items.push(...JSON.parse(readFileSync(mine, 'utf8'))); } catch {} }
+  if (items.length) writeFileSync(join(folder, 'own-items.json'), JSON.stringify(items), { mode: 0o600 });
+  return items.length;
+}
+// Ends and deletes the browser of every job whose process is gone (a crash of a job, of the engine or of the receiver), also while its run is
+// still open: nothing else can finish it. Its run lines are written first. A folder whose process is alive is left: an older receiver may still run its job.
+export async function sweepJobBrowsers(browser, { stateDir, home = homedir(), now = Date.now, ...deps } = {}) {
+  if (!browser?.app || !browser.profileDir) return [];
+  const root = jobsDir(browser, home);
+  let names; try { names = readdirSync(root); } catch { return []; }
+  const done = [];
+  for (const name of names) {
+    const folder = join(root, name), host = hostOfJob(folder);
+    // With no host file yet, a young folder is a job that is just starting.
+    if (host ? sameProcess(host.pid, host.born) : ageOf(folder, now()) < 60_000) continue;
+    const job = jobBrowser(browser, name, { port: host?.port, home });
+    done.push(...await startSweep({ browserDir: folder, stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), order: orderOf(job, home, deps), now, hostsOfApp: () => n => hostsOf(browser.apps, [n]) }));
+    await endNow(job, { home, ...deps });
+    keepItems(browser, home, folder);
+    removeInside(root, folder);
+  }
+  return done;
+}
 // At engine start: finish the clean-up of runs that were killed, delete the downloads and cookie copies nothing uses, and end a browser whose
 // keeper is gone (its data folder with it). `running` is the set of run ids the engine still holds.
 export async function startupCleanup(browser, { running = new Set(), home = homedir(), stateDir, now = Date.now, ...deps } = {}) {
   if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return [];
+  const jobs = await sweepJobBrowsers(browser, { home, stateDir, now, ...deps }); // the browsers of jobs whose process died
   const r = readRecord(recordFile(browser, home));
   if (r && alive(r.pid) && !(r.keeper && alive(r.keeper.pid))) await reapBrowser(browser, { force: true, home, ...deps }); // no keeper: nobody watches this browser
   const folder = browserFolder(browser, home), live = readRecord(recordFile(browser, home));
   if (!live) removeInside(folder, workerDir(browser, home)); // a data folder no running browser uses
   const order = async (name, body) => { if (!live?.keeper) throw new Error('no keeper'); return keeperOrder(live.keeper, name, body, deps); };
-  return startSweep({ browserDir: folder, stateDir: stateDir ?? process.env.OF_HOME ?? folder, running, order, now, tmpRoot: join(folder, 'tmp'), hostsOfApp: m => n => hostsOf(browser.apps, [n]) });
+  return [...jobs, ...await startSweep({ browserDir: folder, stateDir: stateDir ?? process.env.OF_HOME ?? folder, running, order, now, tmpRoot: join(folder, 'tmp'), hostsOfApp: m => n => hostsOf(browser.apps, [n]) })];
 }
 // Each minute: tabs with no running run are closed; a browser that does not answer for 60 seconds is ended (its data folder with it), and
-// the next run's start begins it again with a new cookie import. Runs that were on it see a new start stamp and start their step again.
+// the next start begins it again. A job's own browser is watched by its job (src/job-browser.mjs).
 export async function watchBrowser(browser, state = {}, { home = homedir(), now = Date.now, fetchImpl = fetch, frozenMs = 60_000, ...deps } = {}) {
   if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return 'none';
   const r = readRecord(recordFile(browser, home));

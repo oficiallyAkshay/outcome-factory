@@ -3,6 +3,7 @@
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
 import { repoKeyOf } from './child.mjs';
 import { alwaysTrue, proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
+import { isOwnProof } from './line-proof.mjs';
 
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings
@@ -124,7 +125,8 @@ export function writeProofs(db, outcome, proofs, { machines, repos, repoInfo, by
   if (faults.length) throw Object.assign(new Error(`${outcome}: ${faults.join('; ')}`), { faults });
   const at = p => lines.find(x => x.line === p.line || (x.key && x.key === p.line));
   if (by !== 'owner') {
-    const loose = proofs.flatMap(p => loosenings(at(p).proof, p.proof).map(r => `line ${at(p).line}: ${r}`));
+    // A new line's own proof (src/line-proof.mjs) is the engine's stand-in until a writer gives one: replacing it loosens nothing.
+    const loose = proofs.flatMap(p => (isOwnProof(at(p).proof) ? [] : loosenings(at(p).proof, p.proof)).map(r => `line ${at(p).line}: ${r}`));
     if (loose.length) throw Object.assign(new Error(`${outcome}: only the owner loosens a proof: ${loose.join('; ')}`), { faults: loose, code: 'owner_only' });
   }
   db.tx(() => { for (const p of proofs) db.setTypedProof(outcome, at(p).line, p.proof, by); });

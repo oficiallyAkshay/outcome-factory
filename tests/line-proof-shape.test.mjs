@@ -19,7 +19,7 @@ const at9 = d => Date.UTC(2026, 11, d, 9, 0);
 test('GET /api/tickets/:id gives each line its typed proof, state, check-ins, next check and parents', async () => {
   const clock = { now: at9(14) };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 'local', title: 'goal', intent: 'open' });
+  db.upsertTicket({ id: 'G', source: 'local', title: 'goal', intent: 'open', created: 0 });
   db.readLines('G', [
     { text: 'The page is written', key: 'page' },
     { text: 'The site stays up', key: 'up', rows: 'After: page' },

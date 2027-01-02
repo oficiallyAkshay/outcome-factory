@@ -17,7 +17,41 @@ const INLINE = /^(eval|exec)$|^(node|nodejs|deno|bun)$|^(python3?|ruby|perl|php)
 const SECRET = /^(op|security|printenv|env|keyctl|gpg|pass|vault)$|(^|\/)(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.env)(\/|$|\.)|railway\s+variables|find-(generic|internet)-password/i;
 const SAFETY_OFF = /--no-verify|--insecure|--no-check-certificate|--trust-all|--skip-checks|master-disable|csrutil|NODE_TLS_REJECT_UNAUTHORIZED|sslVerify=false|chmod\s+-R\s+777|--no-gpg-sign/i;
 const DOWNLOAD = /^(curl|wget|fetch|iwr)$/;
-const BLANK = /<[^<>\n]{1,60}>|\[(your|the)[^\]\n]*\]|\{\{[^}\n]*\}\}|\b(YOUR|CHANGEME|REPLACE)[_A-Z]*\b|\bTODO\b|\bXXX+\b|\.\.\./i;
+export const BLANK = /<[^<>\n]{1,60}>|\[(your|the)[^\]\n]*\]|\{\{[^}\n]*\}\}|\b(YOUR|CHANGEME|REPLACE)[_A-Z]*\b|\bTODO\b|\bXXX+\b|\.\.\./i;
+
+// The owner pastes a command as it is, in a new Terminal window, and does not know where any repository lies on his machine.
+// The faults that stop that: a blank to fill, words in place of a command, and a step that only works inside a folder it does not name.
+const PROSE = /^[A-Z][a-z]+\s+[a-z]|^[A-Z][a-z]+:\s/;
+const ROOTED = /^(~|\/|\$HOME\b|\$\{HOME\})/;
+const FREE_GIT = /^(clone|ls-remote|config|init|version|help|--version)$/;
+const SLUG = /^(https:\/\/github\.com\/)?[\w.-]+\/[\w.-]+/;
+// A step that reads the folder it runs in, with no folder named.
+function needsFolder(t) {
+  const [p, s] = t, after = flag => t[t.indexOf(flag) + 1];
+  if (p === 'git') return t.includes('-C') ? !ROOTED.test(after('-C') ?? '') : !FREE_GIT.test(s ?? '');
+  if (p === 'gh') return ['pr', 'run', 'issue', 'release', 'workflow', 'secret', 'variable'].includes(s) && !has(t, '-R', '--repo', '--org', '--user') && !t.some(w => w.startsWith('https://')) && s !== 'status'
+    || (s === 'repo' && ['view', 'edit', 'archive', 'unarchive', 'delete', 'sync'].includes(t[2]) && !t.slice(3).some(w => SLUG.test(w)));
+  if (['npm', 'pnpm', 'yarn'].includes(p)) return ['run', 'test', 'start', 'ci', 'publish', 'install', 'version', 'pack'].includes(s) && !has(t, '-g', '--global') && !(has(t, '--prefix') && ROOTED.test(after('--prefix') ?? ''));
+  const file = ['node', 'bash', 'sh', 'zsh', 'python', 'python3'].includes(p) ? t.slice(1).find(w => !w.startsWith('-')) : p;
+  return /\.(sh|mjs|js|cjs|py)$/.test(file ?? '') && !ROOTED.test(file);
+}
+export function commandFaults(commands) {
+  let rooted = false; // an earlier step went to a full folder, and the same window keeps it
+  const faults = [];
+  for (const raw of (Array.isArray(commands) ? commands : []).map(c => String(c ?? '').trim()).filter(Boolean)) {
+    const short = raw.length > 80 ? `${raw.slice(0, 80).trim()} [cut]` : raw;
+    const blank = raw.replace(/(?<=[\w}~^])\.\.\.(?=\w)/g, '..').match(BLANK)?.[0] ?? raw.match(/\/?path\/to\/[\w./-]*/)?.[0]; // a...b is a range of git
+    if (blank) { faults.push(`the command "${short}" has a blank to fill: ${blank}`); continue; }
+    if (PROSE.test(raw)) { faults.push(`"${short}" is words, not a command`); continue; }
+    for (const part of raw.split(/&&|\|\||;|\n/)) {
+      const t = words(part.trim());
+      if (t[0] === 'cd') { rooted = ROOTED.test(t[1] ?? '') || (rooted && !!t[1]); if (rooted) continue; faults.push(`the command "${short}" goes to a folder with no full path`); break; }
+      if (!rooted && needsFolder(t)) { faults.push(`the command "${short}" works only inside a folder it does not name`); break; }
+    }
+  }
+  return faults;
+}
+export const READY_COMMANDS = 'Each entry of "commands" runs as it is pasted in a new Terminal window: no blank to fill, no words around it. The owner does not know where a repository lies on his machine: use a command that needs no folder (gh with -R owner/name), or write the full folder from ~ that you checked is there, or make a new copy first (git clone to a full folder). A secret value is never a blank: use a command that asks for it. When you can do the step yourself, do it and do not ask.';
 
 // Split on spaces, keeping quoted text whole.
 export function words(text) {

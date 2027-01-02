@@ -1,0 +1,310 @@
+{
+ "entries": [
+  {
+   "version": "0.213.0",
+   "title": "Read a proof chart at rest",
+   "sentence": "A proof's chart now names 0, its highest reading, its goal and each large move, and shows the proof's named items under it.",
+   "picture": "note-284-proof-chart-rows.svg"
+  },
+  {
+   "version": "0.205.0",
+   "title": "Set up npm publishing",
+   "sentence": "A question about publishing to npm now shows a card with the package, repository and workflow, and a button to open npm.",
+   "picture": "note-2232-npm-setup-card.svg"
+  },
+  {
+   "version": "0.203.0",
+   "title": "Place a waiting run again",
+   "sentence": "Place a waiting run again with one command, and read how often a refused run goes back to its machine.",
+   "picture": "note-2164-place-waiting-run.svg"
+  },
+  {
+   "version": "0.196.0",
+   "title": "Chat from the proof card",
+   "sentence": "Open the Chat button at the top right of a proof card to check, count, mark met or remove that proof from a joined panel.",
+   "picture": "note-223-proof-card-chat.svg"
+  },
+  {
+   "version": "0.191.0",
+   "title": "Ask before you answer",
+   "sentence": "Open a chat from a question's Chat button to ask what an option means, while the answer stays locked until you close it.",
+   "picture": "note-218-question-chat-lock.svg"
+  },
+  {
+   "version": "0.182.0",
+   "title": "Set each slot count",
+   "sentence": "Set the slot count of This Mac, the Production Mac and Railway on their own, with no total.",
+   "picture": "note-192-three-slot-counts.svg"
+  },
+  {
+   "version": "0.177.0",
+   "title": "Add notes to a stream",
+   "sentence": "Add notes to a work stream and read them in its graph header, under its name.",
+   "picture": "note-163-stream-notes.svg"
+  },
+  {
+   "version": "0.173.0",
+   "title": "See who holds a step",
+   "sentence": "See which agent, GitHub or Outcome Factory holds a running step from the mark in its cell.",
+   "picture": "note-102-holder-mark.svg"
+  },
+  {
+   "version": "0.168.0",
+   "title": "Edit a proof with a preview",
+   "sentence": "Edit a step's proof in a side drawer and see the new pass count and next check before you save.",
+   "picture": "note-96-edit-proof-drawer.svg"
+  },
+  {
+   "version": "0.164.0",
+   "title": "See the answer for each step",
+   "sentence": "Each step's panel now shows the answer or your pick first, then the check time, a chart and a timeline.",
+   "picture": "note-89-step-panel.svg"
+  },
+  {
+   "version": "0.160.0",
+   "title": "Chat about a question",
+   "sentence": "Ask about a question in its chat without sending an answer, and keep your draft answer while you talk.",
+   "picture": "note-68-question-chat.svg"
+  },
+  {
+   "version": "0.153.0",
+   "title": "Retry a refused call",
+   "sentence": "Try again now appears in the menu bar, under a call the engine refused.",
+   "picture": "note-69-refused-try-again.svg"
+  },
+  {
+   "version": "0.142.0",
+   "title": "Preview a site from a question",
+   "sentence": "Press Start preview on a question to run its site, then open it from the same place.",
+   "picture": "note-62-site-preview.svg"
+  },
+  {
+   "version": "0.140.0",
+   "title": "Run tickets in Docker containers",
+   "sentence": "Tickets can now run in Docker containers on Railway, as many at once as you set, and each starts in 20 to 30 seconds.",
+   "picture": "note-0.140.0-docker-cells.svg"
+  },
+  {
+   "version": "0.116.0",
+   "title": "Start a site preview",
+   "sentence": "Start a preview of the site from a question, then open it or stop it with one click.",
+   "picture": "note-31-site-preview.svg"
+  },
+  {
+   "version": "0.104.0",
+   "title": "See what a ticket waits for",
+   "sentence": "A card now names the ticket another work stream holds up, and shows why a ticket waits for its turn.",
+   "picture": "note-13-ticket-waits-for.svg"
+  },
+  {
+   "version": "0.86.0",
+   "title": "See the work still to come",
+   "sentence": "Home now shows the work each work stream is still expected to add, beside the work already filed.",
+   "picture": "note-364-expected-work.svg"
+  },
+  {
+   "version": "0.77.0",
+   "title": "Limit your Railway cells",
+   "sentence": "In Settings, Capacity, you can now set the limit of your Railway cells and see how many are up.",
+   "picture": "note-288-railway-cells.svg"
+  },
+  {
+   "version": "0.73.0",
+   "title": "Check a proof now",
+   "sentence": "You can check an unmet proof from its card, and see the new check-in labelled manual without changing the line.",
+   "picture": "note-284-check-now.svg"
+  },
+  {
+   "version": "0.71.0",
+   "title": "Set cells per machine",
+   "sentence": "In Settings, Capacity, you can now set how many runs go at once on this Mac and on the other machine.",
+   "picture": "note-283-cells-settings.svg"
+  },
+  {
+   "version": "0.65.0",
+   "title": "Use GitHub issues as tickets",
+   "sentence": "Pick one private repository on the GitHub Issues card in setup, and the issues you label for-of there get built.",
+   "picture": "note-271-issues-setup.svg"
+  },
+  {
+   "version": "0.64.0",
+   "title": "Reorder work streams on Home",
+   "sentence": "You can drag work streams on Home into the order you want, and the graph's work stream picker lists them in that order.",
+   "picture": "note-267-stream-order.svg"
+  },
+  {
+   "version": "0.61.0",
+   "title": "Edit a proof on its card",
+   "sentence": "You can change a Done when line's proof on its card, and see the new count at once.",
+   "picture": "note-259-proof-edit.svg"
+  },
+  {
+   "version": "0.61.0",
+   "title": "See each line's proof",
+   "sentence": "Hover a Done when line to see its proof: what it waits for, its target, and each check-in with its reason.",
+   "picture": "note-256-proof-stages.svg"
+  },
+  {
+   "version": "0.60.0",
+   "title": "See what a stream holds up",
+   "sentence": "A work stream now shows the outcomes in other streams that wait on its work, on the card and in the header.",
+   "picture": "note-255-stream-blocks-out.svg"
+  },
+  {
+   "version": "0.59.0",
+   "title": "Always update automatically",
+   "sentence": "Pick Always update automatically on the restart prompt, and later updates install and restart with no prompt.",
+   "picture": "note-244-always-update.svg"
+  },
+  {
+   "version": "0.54.0",
+   "title": "See each stream's load",
+   "sentence": "The work stream menu now shows each stream's open outcomes after its name and its slots, with the ones in use lit.",
+   "picture": "note-209-stream-menu-counts.svg"
+  },
+  {
+   "version": "0.53.0",
+   "title": "Zoom the whole app",
+   "sentence": "Cmd plus, Cmd minus and Cmd zero zoom the whole Mac app in, out and back, and it keeps your size after a restart.",
+   "picture": "note-212-zoom.svg"
+  },
+  {
+   "version": "0.45.0",
+   "title": "Dictate with Whisper on your Mac",
+   "sentence": "Turn on Whisper in Settings > Voice, pick Small or Large turbo, and the mic types your speech with Whisper on this Mac.",
+   "picture": "note-202-whisper.svg"
+  },
+  {
+   "version": "0.44.0",
+   "title": "Set slots on the graph",
+   "sentence": "Each work stream's graph shows its slots in use, lets you change the count, and says when heat or the factory total holds it back.",
+   "picture": "note-199-stream-slots.svg"
+  },
+  {
+   "version": "0.43.0",
+   "title": "Send voice notes",
+   "sentence": "In the Mac app, record a voice note in the answer box or the new-goal box: the audio goes to the ticket with its transcript, and you can play it back from the ticket.",
+   "picture": "note-196-voice-note.svg"
+  },
+  {
+   "version": "0.42.0",
+   "title": "Dictate your answers and goals",
+   "sentence": "In the Mac app, click the mic in the answer box or the new-goal box and speak, and the Mac types your words.",
+   "picture": "note-192-dictate.svg"
+  },
+  {
+   "version": "0.41.0",
+   "title": "Add files to your answers",
+   "sentence": "Paste, drag or pick pictures, files and PDFs, or grab a screen region, and they reach the agent with your answer.",
+   "picture": "note-181-answer-attachments.svg"
+  },
+  {
+   "version": "0.38.0",
+   "title": "See which lines need proof",
+   "sentence": "A line that live numbers must prove shows a fingerprint, and its hover says what proves it, its progress and its next check.",
+   "picture": "note-179-proof-lines.svg"
+  },
+  {
+   "version": "0.32.0",
+   "title": "Pick a text size",
+   "sentence": "Pick S, M, L or XL for a frame's name or a card's note, readable at every zoom, with long frame names wrapping instead of being cut.",
+   "picture": "note-149-text-sizes.svg"
+  },
+  {
+   "version": "0.32.0",
+   "title": "Undo changes on the graph",
+   "sentence": "Press Cmd+Z on a work stream graph to undo each frame, note, size or card change, and a removed frame returns with its cards.",
+   "picture": "note-0.32.0-undo.svg"
+  },
+  {
+   "version": "0.32.0",
+   "title": "Frame cards on the graph",
+   "sentence": "Put a named frame around cards on a work stream graph, then move, resize or remove it, and drop cards in or out.",
+   "picture": "note-0.32.0-frames.svg"
+  },
+  {
+   "version": "0.31.0",
+   "title": "Add a note to a card",
+   "sentence": "Put a short note of up to 80 characters under any outcome card on a work stream graph, and double-click it to edit.",
+   "picture": "note-0.31.0-card-note.svg"
+  },
+  {
+   "version": "0.29.0",
+   "title": "Select several graph cards",
+   "sentence": "Cmd+drag (Ctrl+drag off a Mac) across the graph to select several cards, then drag one to move them all with their lines.",
+   "picture": "note-0.29.0-select-cards.svg"
+  },
+  {
+   "version": "0.27.0",
+   "title": "See when heat slows work",
+   "sentence": "When your Mac runs hot, the app says so and shows how many slots the factory holds back under your Settings total.",
+   "picture": "note-0.27.0-heat.svg"
+  },
+  {
+   "version": "0.25.0",
+   "title": "See what usage sharing sends",
+   "sentence": "Settings lists in plain words what usage sharing sends, and shows your last share exactly as it left your Mac.",
+   "picture": "note-0.25.0-usage-sharing.svg"
+  },
+  {
+   "version": "0.24.0",
+   "title": "See why a line waits",
+   "sentence": "A Done when line that waits shows muted, and hovering on it tells you what it waits on: earlier lines by name, or your pick.",
+   "picture": "note-0.24.0-line-waits.svg"
+  },
+  {
+   "version": "0.24.0",
+   "title": "Send a fault report",
+   "sentence": "The Mac app tells you once when it reports a fault, and with sharing off you send that one report with one tap.",
+   "picture": "note-0.24.0-fault-report.svg"
+  },
+  {
+   "version": "0.22.0",
+   "title": "Follow an update in one window",
+   "sentence": "An update opens one window that shows its version and what changed, then live download progress, then done.",
+   "picture": "note-0.22.0-update-window.svg"
+  },
+  {
+   "version": "0.21.0",
+   "title": "Move and reorder cards",
+   "sentence": "Turn on Move cards, then drag a card to move it or along its column to reorder it, and Cmd+Z undoes each move.",
+   "picture": "note-0.21.0-move-cards.svg"
+  },
+  {
+   "version": "0.18.0",
+   "title": "Read an outcome's done report",
+   "sentence": "A finished outcome's pane shows its done report: what it achieved and missed, its impact read live, or a short report when you stop it.",
+   "picture": "note-0.18.0-done-report.svg"
+  },
+  {
+   "version": "0.18.0",
+   "title": "Ask about any outcome",
+   "sentence": "Ask a question in an outcome's Chat tab, and an agent answers it and files a ticket or an outcome when you ask.",
+   "picture": "note-0.18.0-chat-tab.svg"
+  },
+  {
+   "version": "0.15.0",
+   "title": "Map your tracker's statuses",
+   "sentence": "In Settings > Statuses, see what each status means, set where each write goes, and pick one when two statuses fit.",
+   "picture": "note-0.15.0-statuses.svg"
+  },
+  {
+   "version": "0.13.0",
+   "title": "Use Jira as your board",
+   "sentence": "Jira Cloud can be your board (alpha): the engine maps statuses by category, brings in parents and Blocks links, and moves issues along.",
+   "picture": "note-0.13.0-jira.svg"
+  },
+  {
+   "version": "0.12.0",
+   "title": "Run GitHub issues as tickets",
+   "sentence": "Label a GitHub issue ready, and the engine builds it as a ticket and closes the issue when its work ends.",
+   "picture": "note-0.12.0-github.svg"
+  },
+  {
+   "version": "0.9.0",
+   "title": "Stop work at an outcome",
+   "sentence": "Put a stop sign on an outcome card, and nothing runs at it or after it until you take the sign off.",
+   "picture": "note-0.9.0-stop-sign.svg"
+  }
+ ]
+}

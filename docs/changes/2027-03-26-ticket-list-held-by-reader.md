@@ -1,0 +1,1 @@
+A page of the ticket list that the front does not keep yet is cut from the list the reader thread builds on its own clock, up to 3 seconds old and never older than the newest save, so a read of it no longer waits for the build a job's write made necessary.

@@ -9,4 +9,5 @@
     "tests/fixtures/*.mjs"], // stand-in engines that the tests start as processes by path
   "ignoreBinaries": ["ffmpeg", // scripts/motion.mjs cuts the release videos with the ffmpeg of the machine that draws them
     "ionice", // src/trial-reader.mjs lowers the disk priority of a trial on Linux
+    "openssl", // tests/google-real-chrome.test.mjs makes the certificate of its stand-in sign-in site with it
     "pmset"] } // cell/receiver/sheet.mjs reads the sleep setting of the Mac it runs on

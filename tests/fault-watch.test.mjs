@@ -115,3 +115,22 @@ test('entries an older engine stored still read: an end record, a send-back and 
   assert.ok(mergeOf(b.db, 'G1') && heldOf(b.db, 'G1'));
   assert.equal(fixesStayedGone(b.db), 0);
 });
+
+// The hourly look walked every run of every ticket for each fix: 8 to 15 seconds with no answer from the engine, each hour (2026-12-30).
+test('the look at the passes walks no ticket and no run, and writes one note for each run that completed the step', async () => {
+  const b = board({ release: '1.3.0' });
+  await b.merge();
+  done(b);
+  assert.equal(await held(b, { version: '1.3.0' }), true);
+  b.tick(HOUR);
+  for (let i = 0; i < 5; i++) {
+    b.db.upsertTicket({ id: `P-${i}`, source: 's', job: 'build', intent: 'open', parent: 'O', title: `Later ${i}` });
+    b.db.startRun({ id: `P-${i}#1`, ticket: `P-${i}`, job: 'build' });
+    b.db.setStep(`P-${i}#1`, 'build/merged', i < 4 ? 'done' : 'failed', {});
+  }
+  const walked = [], seen = new Proxy(b.db, { get: (t, k) => { if (k === 'runsOf' || k === 'step' || k === 'tickets') walked.push(k); return t[k]; } });
+  assert.equal(notePassesAll(seen), 4, 'one for each run whose step is done');
+  b.tick(HOUR);
+  assert.equal(notePassesAll(seen), 0, 'a run that is written is not written again');
+  assert.deepEqual(walked, []);
+});

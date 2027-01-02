@@ -125,10 +125,11 @@ const CASES = {
     return { looked: db.runsOf('G').length - looks, raised: questions(db, ['G']) - 1 };
   },
   // A watcher's missed look: his "Keep watching" is the answer for that gap, and the next check in the same gap asks nothing.
+  // The line's own proof judges it (src/line-proof.mjs); the review watches it on its own look clock (`look`, src/watch.mjs lookClock).
   missed: async () => {
     const clock = { now: T0 };
     const db = open(':memory:', { now: () => clock.now });
-    const agent = { run: async () => ({ status: 'done', result: 'watching', verdict: 'wait', lines: [{ line: 1, result: 'wait', next: 60, value: '1 of 4', method: 'm' }] }) };
+    const agent = { run: async () => ({ status: 'done', result: 'watching', verdict: 'wait', lines: [{ line: 1, result: 'wait', look: 60 }] }) };
     const tracker = { name: 'fake', create: async () => { throw new Error('no filing'); } };
     const { code, waits } = builtins({ agent, tracker });
     const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW }, code, waits, adapters: { agent, tracker } });

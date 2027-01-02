@@ -199,9 +199,12 @@ export function startRelay({ registry, keys, browser, listTargets, createTab, cl
     upstream.onmessage = ev => f.fromBrowser(String(ev.data));
     upstream.onclose = upstream.onerror = () => down.close();
   });
-  return new Promise(ok => server.listen(port, '127.0.0.1', () => ok({
-    port: server.address().port,
-    reach: () => [...clients].map(f => f.reach()),
-    close: () => new Promise(done => { for (const f of clients) f.sessions.clear(); server.closeAllConnections?.(); server.close(done); }),
-  })));
+  return new Promise((ok, fail) => {
+    server.once('error', fail); // a wanted port that another program holds
+    server.listen(port, '127.0.0.1', () => ok({
+      port: server.address().port,
+      reach: () => [...clients].map(f => f.reach()),
+      close: () => new Promise(done => { for (const f of clients) f.sessions.clear(); server.closeAllConnections?.(); server.close(done); }),
+    }));
+  });
 }

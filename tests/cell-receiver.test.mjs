@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createService, jobKeys, redact, bodyError, validBranch } from '../cell/receiver/index.mjs';
-import { poolConfig, slotLimits } from '../cell/receiver/main.mjs';
+import { poolConfig, slotLimits, handleStops, watchParent } from '../cell/receiver/main.mjs';
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
 import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
 import { sheet } from '../cell/receiver/sheet.mjs';
 
@@ -18,7 +20,12 @@ const fs = require('fs'), { spawnSync, spawn } = require('child_process');
 const input = fs.readFileSync(0, 'utf8'), prompt = input.split('\\n').pop();
 const hook = event => { const s = JSON.parse(fs.readFileSync(process.env.CELL_JOB_SETTINGS)); return spawnSync('sh', ['-c', s.hooks[event.hook_event_name][0].hooks[0].command], { input: JSON.stringify(event), encoding: 'utf8' }).stdout; };
 const done = result => process.stdout.write(JSON.stringify({ result, lane: 'pool', account: 1, model_run: { main: 'm' } }));
-if (prompt === 'env') done(JSON.stringify(process.env));
+const at = process.argv.indexOf('--resume'), resume = at < 0 ? null : process.argv[at + 1];
+if (resume && prompt.startsWith('old ')) { process.stderr.write('unknown argument --resume\\n'); process.exit(2); }
+else if (resume && prompt.startsWith('gone ')) { process.stdout.write(JSON.stringify({ reason: 'No conversation found', session_lost: true })); process.exitCode = 1; }
+else if (resume && prompt.startsWith('limit ')) { process.stdout.write(JSON.stringify({ reason: 'no room' })); process.exitCode = 1; }
+else if (prompt.includes('faults') || prompt.startsWith('whole ')) process.stdout.write(JSON.stringify({ result: JSON.stringify({ resume, input }), session_id: resume ?? 'bbbbbbbb-0000-4000-8000-000000000002' }));
+else if (prompt === 'env') done(JSON.stringify(process.env));
 else if (prompt === 'input') done(input);
 else if (prompt === 'place') { const files = fs.readdirSync('.'); fs.writeFileSync('left-over', 'x'); done(JSON.stringify({ cwd: process.cwd(), files, args: process.argv.slice(2), env: process.env })); }
 else if (prompt === 'spent') process.stdout.write(JSON.stringify({ result: 'r', model: 'claude-x', model_run: null, input_tokens: 12, output_tokens: 0, cache_read_input_tokens: null, total_cost_usd: 0.25 }));
@@ -54,7 +61,7 @@ async function start(t, over = {}) {
 	const keys = { all: async () => { loads++; return Object.fromEntries(['BUILD_KEY', 'APP_KEY', 'CELL_TOKEN'].map(n => [n, `value-of-${n}`])); } };
 	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS };
 	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, service: { repos: over.repos ?? { app: 'acme/app' } } };
-	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.browserJob && { browserJob: over.browserJob }) });
+	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', platform: over.platform ?? 'linux', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.sendRecords && { sendRecords: over.sendRecords }), ...(over.browserJob && { browserJob: over.browserJob }) });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	t.after(async () => { service.stopAll(); await service.drain(); await service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -96,6 +103,19 @@ test('a job runs detached or held, and its answer is kept', async t => {
 	assert.equal((await s.end(own.jobId)).json.result, 'ok three');
 	assert.equal((await s.run('four', { jobId: 'no' })).status, 400);
 	assert.match((await s.run('x', { repo: 'other', branch: 'b' })).json.error, /repo must be one of app/);
+});
+
+test('the cell sends its records before the answer of a job is stored; a failed send still lets the job end', async t => {
+	const order = []; let jobId;
+	let s;
+	s = await start(t, { sendRecords: async () => { order.push(`send, answer stored: ${(await s.call('/jobs/' + jobId)).status !== 404 && (await s.call('/jobs/' + jobId)).json.state === 'done'}`); } });
+	const sent = await s.run('one');
+	jobId = sent.json.jobId;
+	assert.equal((await s.end(sent.json.jobId)).json.result, 'ok one');
+	assert.deepEqual(order, ['send, answer stored: false']);
+	const bad = await start(t, { sendRecords: async () => { throw new Error('receiver away'); } });
+	const got = await bad.end((await bad.run('two')).json.jobId);
+	assert.deepEqual([got.json.exitCode, got.json.result], [0, 'ok two']);
 });
 
 test('a job gets only the allowed environment, the checkout additions and every key of the vault, read at each start', async t => {
@@ -430,6 +450,41 @@ test("a call in the words of Pool Shark's client: sent, read, refused by its sta
 	for (const more of [{ permissionMode: 'plan' }, { address: 'acme/app' }, { repo: 'app' }, { branch: 'work' }, { kind: 'review' }, { timeoutMin: 121 }, { model: '_x' }]) assert.equal((await s.run('x', more)).status, 400, JSON.stringify(more));
 });
 
+const SESSION = 'aaaaaaaa-0000-4000-8000-000000000001', NEXT = 'bbbbbbbb-0000-4000-8000-000000000002';
+
+test('a job goes on in the session it names with the short words alone, and the answer names the session', async t => {
+	const s = await start(t);
+	const { jobId } = (await s.run('whole prompt', { ...REPO, session: { id: SESSION, prompt: 'the faults' } })).json;
+	const { json } = await s.end(jobId), got = JSON.parse(json.result);
+	assert.equal(got.resume, SESSION);
+	assert.match(got.input, /the faults$/);
+	assert.doesNotMatch(got.input, /whole prompt/);
+	assert.deepEqual(json.session, { id: SESSION, resumed: true });
+	// A job that names none says the session it ran in, so the next job can go on in it.
+	const first = await s.end((await s.run('whole prompt', REPO)).json.jobId);
+	assert.deepEqual(first.json.session, { id: NEXT });
+});
+
+test('a session that is gone, or a Pool Shark that cannot go on in one, starts a new session with the whole prompt in the same job', async t => {
+	const s = await start(t);
+	for (const [words, why] of [['gone faults', /No conversation found/], ['old faults', /cannot go on in a session/]]) {
+		const { json } = await s.end((await s.run('whole prompt', { ...REPO, session: { id: SESSION, prompt: words } })).json.jobId), got = JSON.parse(json.result);
+		assert.deepEqual([json.exitCode, got.resume], [0, null], words);
+		assert.match(got.input, /may have worked in this checkout[^]*whole prompt$/);
+		assert.deepEqual([json.session.id, json.session.resumed], [NEXT, false]);
+		assert.match(json.session.why, why);
+	}
+});
+
+test('a fault that is not the session\'s starts no second call, and a malformed session is refused', async t => {
+	const s = await start(t);
+	const { json } = await s.end((await s.run('whole prompt', { ...REPO, session: { id: SESSION, prompt: 'limit faults' } })).json.jobId);
+	assert.notEqual(json.exitCode, 0);
+	assert.match(json.reason, /no room/);
+	for (const session of [null, 'x', {}, { id: SESSION }, { id: '--model', prompt: 'p' }, { id: SESSION, prompt: ' ' }]) assert.equal((await s.run('x', { ...REPO, session })).status, 400, JSON.stringify(session));
+	assert.equal((await s.run('x', { session: { id: SESSION, prompt: 'p' } })).status, 400);
+});
+
 test('maxTokens and textOnly of a call reach Pool Shark; a malformed one is refused; a job with a repository is run as before', async t => {
 	const s = await start(t);
 	const args = async more => { const { jobId } = (await s.run('place', more)).json; return JSON.parse((await s.end(jobId)).json.result).args; };
@@ -552,7 +607,8 @@ test('a receiver that steps aside frees its port and keeps its job, and the next
 	await ending.freed; // no clock: a slow machine frees the port later, and the wait follows it
 	// The old port answers nothing new; the new receiver takes jobs at once while the old job runs.
 	await assert.rejects(fetch(old.url + '/health'));
-	const fresh = await start(t, { stateDir: shared, retiring, slots: 1 });
+	// One more slot than the old job holds: the two together keep to the limit.
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 2 });
 	assert.equal((await fresh.call('/room')).json.room, true);
 	assert.equal((await fresh.run('hello', { repo: 'app', branch: 'of/y' })).status, 202);
 	// The job the old one runs is found, and cancelled, through the new one.
@@ -605,4 +661,198 @@ test('a job gets the engine link only when the receiver holds both the address a
 	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443', CELL_ENGINE_TOKEN: 'tok-value' }), { OF_ENGINE_ADDRESS: 'https://engine.example:8443', OF_ENGINE_TOKEN: 'tok-value' });
 	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443' }), {});
 	assert.deepEqual(engineEnv({}), {});
+});
+
+test('a job is told where the board copy of the Mac is only when the file in it can be read', async () => {
+	const { boardEnv } = await import('../cell/receiver/index.mjs');
+	const file = path.join('/made-up/board', 'state', 'work.db'), seen = [];
+	assert.deepEqual(boardEnv({ CELL_BOARD_DIR: '/made-up/board', HOME: '/made-up/home' }, f => { seen.push(f); return true; }), { OF_BOARD_COPY: file });
+	assert.deepEqual(seen, [file], 'the set folder wins over the home folder');
+	assert.deepEqual(boardEnv({ CELL_BOARD_DIR: '/made-up/board' }, () => false), {});
+	assert.deepEqual(boardEnv({ CELL_BOARD_DIR: '/made-up/board' }, () => { throw new Error('no such file'); }), {});
+	// With no set folder only a Mac has one, under the home folder.
+	const home = path.join('/made-up/home', '.outcome-factory', 'board', 'state', 'work.db');
+	assert.deepEqual(boardEnv({ HOME: '/made-up/home' }, () => true), process.platform === 'darwin' ? { OF_BOARD_COPY: home } : {});
+});
+
+test('a cancel reaches the job that still waits for its browser, and it ends as cancelled, not as a refusal of the browser', async t => {
+	let got;
+	const s = await start(t, { browserJob: ({ signal }) => new Promise(ok => {
+		got = signal;
+		const stopped = () => ok({ ok: false, code: 'browser-down', reason: 'the run was stopped while it waited for a place' });
+		if (!signal) setTimeout(stopped, 500); else signal.addEventListener('abort', stopped, { once: true });
+	}) });
+	const id = (await s.run('one', { browser: { run: 'T-1#1' } })).json.jobId;
+	while (got === undefined && !(await s.call(`/jobs/${id}`)).json.reason) await new Promise(r => setTimeout(r, 20));
+	await s.call(`/jobs/${id}/cancel?hold=3`, {});
+	const done = await s.end(id);
+	assert.equal(got?.aborted, true);
+	assert.match(done.json.reason, /cancelled/);
+	assert.doesNotMatch(done.json.reason, /browser-down/);
+});
+
+test('the signal of a job goes into the browser code the Mac names', async () => {
+	const { browserJobOf } = await import('../cell/receiver/main.mjs');
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-browser-'));
+	const file = path.join(dir, 'stub.mjs');
+	fs.writeFileSync(file, 'export const startBrowserJob = async o => ({ ok: true, got: o.signal });\n');
+	const signal = AbortSignal.abort();
+	const r = await browserJobOf({ CELL_BROWSER: '{"app":"x"}', CELL_BROWSER_MODULE: file, HOME: dir })({ request: { run: 'r' }, signal });
+	assert.equal(r.got, signal);
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Live, 2026-12-30: a stop of the job service blocked all new work until its last job ended, and its replacement failed on the port.
+const shortFolder = t => {
+	const root = os.tmpdir().length <= 40 || !fs.existsSync('/tmp') ? os.tmpdir() : '/tmp';
+	const shared = fs.mkdtempSync(path.join(root, 'ca-'));
+	t.after(() => fs.rmSync(shared, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+	return shared;
+};
+const untilOk = async (go, ms = 8000) => { const end = Date.now() + ms; for (;;) { const r = await go(); if (r || Date.now() > end) return r; await new Promise(x => setTimeout(x, 50)); } };
+
+test('the first stop of a Mac hands over at once, a second stops the jobs, and a Linux cell drains and keeps its port', async () => {
+	const fake = machine => {
+		const calls = [], proc = new EventEmitter();
+		const service = { retire: () => { calls.push('retire'); return Promise.resolve(); }, drain: () => { calls.push('drain'); return Promise.resolve(); }, stopAll: () => calls.push('stopAll') };
+		return { calls, proc, done: handleStops({ service, machine, proc, ppid: () => 5, pollMs: 5 }) };
+	};
+	const mac = fake(true);
+	mac.proc.emit('SIGTERM');
+	await mac.done;
+	mac.proc.emit('SIGTERM');
+	assert.deepEqual(mac.calls, ['retire', 'stopAll']);
+	const linux = fake(false);
+	linux.proc.emit('SIGTERM');
+	await linux.done;
+	linux.proc.emit('SIGTERM');
+	assert.deepEqual(linux.calls, ['drain', 'stopAll']);
+	// A change of version after a stop hands over once.
+	const both = fake(true);
+	both.proc.emit('SIGUSR2');
+	both.proc.emit('SIGTERM');
+	assert.deepEqual(both.calls, ['retire']);
+});
+
+test('a Mac hands over when only its launcher ends and leaves it behind', async () => {
+	let parent = 100, gone = 0;
+	const timer = watchParent({ ppid: () => parent, onGone: () => gone++, pollMs: 5 });
+	await new Promise(r => setTimeout(r, 30));
+	assert.equal(gone, 0);
+	parent = 1;
+	assert.equal(await untilOk(() => gone), 1);
+	clearInterval(timer);
+	const proc = new EventEmitter();
+	let handed = 0, now = 7;
+	const done = handleStops({ service: { retire: () => { handed++; return Promise.resolve(); }, drain: () => Promise.resolve(), stopAll() {} }, machine: true, proc, ppid: () => now, pollMs: 5 });
+	now = 1;
+	await done;
+	assert.equal(handed, 1);
+});
+
+test('after an ordinary stop with a job running, a new service on the same port takes a new job while the old job keeps its folder', async t => {
+	const shared = shortFolder(t), retiring = path.join(shared, 'retiring');
+	const old = await start(t, { stateDir: shared, retiring, slots: 2 });
+	const id = 'cccccccccccc';
+	assert.equal((await old.run('sleep', { jobId: id })).status, 202);
+	const folder = path.join(old.config.scratch, 'jobs', id);
+	await untilOk(() => fs.existsSync(folder));
+	fs.writeFileSync(path.join(folder, 'work'), 'x');
+	const ending = old.service.retire();
+	assert.equal(old.service.retire(), ending, 'a second call is the same handover');
+	await ending.freed;
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 2 });
+	assert.equal((await fresh.run('hello')).status, 202);
+	assert.equal(fs.readFileSync(path.join(folder, 'work'), 'utf8'), 'x', 'the running job keeps its work folder');
+	assert.equal(JSON.parse(fs.readFileSync(path.join(shared, 'jobs', `${id}.json`), 'utf8')).state, 'running', 'it is not marked as cut off');
+	assert.equal((await fresh.call(`/jobs/${id}`)).status, 202);
+	await fresh.call(`/jobs/${id}/cancel?hold=3`, {});
+	await ending;
+});
+
+test('a service holds every job it runs under its own process, and a new start leaves the job of a live other process alone', async t => {
+	const s = await start(t);
+	const id = (await s.run('sleep')).json.jobId;
+	assert.equal(JSON.parse(fs.readFileSync(path.join(s.config.stateDir, 'jobs', `${id}.json`), 'utf8')).pid, process.pid);
+	await s.call(`/jobs/${id}/cancel?hold=3`, {});
+	// No socket: the old service left none (it was killed, or an older version that holds the port).
+	const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+	t.after(() => other.kill());
+	const stateDir = path.join(s.dir, 'state-2'), scratch = path.join(s.dir, 'scratch-2');
+	const live = 'abcdefabcdef', dead = 'fedcbafedcba';
+	fs.mkdirSync(path.join(stateDir, 'jobs'), { recursive: true });
+	fs.mkdirSync(path.join(stateDir, 'run', live), { recursive: true });
+	fs.mkdirSync(path.join(scratch, 'jobs', live), { recursive: true });
+	fs.writeFileSync(path.join(scratch, 'jobs', live, 'work'), 'x');
+	fs.writeFileSync(path.join(stateDir, 'jobs', `${live}.json`), JSON.stringify({ state: 'running', pid: other.pid }));
+	fs.writeFileSync(path.join(stateDir, 'jobs', `${dead}.json`), JSON.stringify({ state: 'running', pid: 2 ** 22 + 7 }));
+	const next = createService({ config: { ...s.config, stateDir, scratch }, token: TOKEN });
+	t.after(() => next.close());
+	assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'jobs', `${live}.json`), 'utf8')).state, 'running');
+	assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'jobs', `${dead}.json`), 'utf8')).state, 'done', 'a job whose process is gone is still cut off');
+	assert.equal(fs.readFileSync(path.join(scratch, 'jobs', live, 'work'), 'utf8'), 'x');
+	assert.ok(fs.existsSync(path.join(stateDir, 'run', live)));
+});
+
+test('the old and the new service never run more than one limit together, for jobs and for calls', async t => {
+	const shared = shortFolder(t), retiring = path.join(shared, 'retiring');
+	const old = await start(t, { stateDir: shared, retiring, slots: 3, callSlots: 2 });
+	const jobs = [];
+	for (let n = 0; n < 2; n++) jobs.push((await old.run('sleep', { repo: 'app', branch: `of/o${n}` })).json.jobId);
+	const call = (await old.run('sleep')).json.jobId;
+	const ending = old.service.retire();
+	await ending.freed;
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 3, callSlots: 2, holdMs: 100 });
+	// Of 3 job slots the old one runs 2: the new one takes 1.
+	assert.equal((await fresh.run('sleep', { repo: 'app', branch: 'of/n1' })).status, 202);
+	const over = await fresh.run('sleep', { repo: 'app', branch: 'of/n2' });
+	assert.equal(over.status, 429);
+	assert.match(over.json.error, /3 of 3 slots busy/);
+	// Of 2 call slots the old one runs 1.
+	const sleeper = await fresh.run('sleep');
+	assert.equal(sleeper.status, 202);
+	assert.equal((await fresh.run('more')).status, 429);
+	// One more each time an old job ends.
+	await fresh.call(`/jobs/${jobs[0]}/cancel?hold=3`, {});
+	assert.equal(await untilOk(async () => (await fresh.run('sleep', { repo: 'app', branch: 'of/n2' })).status === 202), true);
+	const three = await fresh.run('three', { repo: 'app', branch: 'of/n3' });
+	assert.equal(three.status, 429);
+	await fresh.call(`/jobs/${call}/cancel?hold=3`, {});
+	assert.equal(await untilOk(async () => (await fresh.run('more')).status === 202), true);
+	await fresh.call(`/jobs/${jobs[1]}/cancel?hold=3`, {});
+	await ending;
+});
+
+test('a job held for a slot that an older service frees is given it without a new request', async t => {
+	const shared = shortFolder(t), retiring = path.join(shared, 'retiring');
+	const old = await start(t, { stateDir: shared, retiring, slots: 1 });
+	const id = (await old.run('sleep', { repo: 'app', branch: 'of/o' })).json.jobId;
+	const ending = old.service.retire();
+	await ending.freed;
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 1, holdMs: 6000 });
+	const held = fresh.call('/run', { protocol: 1, kind: 'judgment', prompt: 'waits', repo: 'app', branch: 'of/n', detach: true });
+	await new Promise(r => setTimeout(r, 300));
+	await fresh.call(`/jobs/${id}/cancel?hold=3`, {});
+	assert.equal((await held).status, 202);
+	await ending;
+});
+
+test('a service that is stopping asks a caller back within 30 seconds, never after the longest time limit of its jobs', async t => {
+	const s = await start(t, { slots: 1 });
+	const id = (await s.run('sleep', { timeoutMin: 120 })).json.jobId;
+	const drained = s.service.drain();
+	const no = await s.run('later');
+	assert.deepEqual([no.status, no.json.draining, no.headers.get('retry-after')], [503, true, '30']);
+	await s.call(`/jobs/${id}/cancel`, {});
+	await drained;
+});
+
+test('a Mac receiver takes a job over 120 minutes, any other receiver refuses it', async t => {
+	for (const [platform, status] of [['darwin', 202], ['linux', 400]]) {
+		const s = await start(t, { platform });
+		assert.equal((await s.run('x', { timeoutMin: 180 })).status, status, platform);
+	}
+	const job = { kind: 'judgment', prompt: 'x', timeoutMin: 180 };
+	assert.match(bodyError(job, {}).body.error, /from 1 to 120/);
+	assert.equal(bodyError(job, {}, 24 * 60), null);
 });

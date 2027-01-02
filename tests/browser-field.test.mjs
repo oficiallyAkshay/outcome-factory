@@ -1,7 +1,7 @@
 // The `browser` block of a ticket's text: read, checked against the settings' apps and written. Every case is pure: no browser starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addApp, askedApp, readBrowser, browserFaults, browserBlock, withBrowser, REPO_APP } from '../src/browser-field.mjs';
+import { addApp, askedApp, readBrowser, browserFaults, browserBlock, withBrowser, REPO_APP, repoApp } from '../src/browser-field.mjs';
 
 const apps = { shop: { address: 'https://shop.example.com', repo: 'alpha' }, wiki: { address: 'http://127.0.0.1:8080' } };
 const fence = (json, ticks = '```') => `Intro\n\n${ticks}browser\n${json}\n${ticks}\n\nTail`;
@@ -53,4 +53,11 @@ test('an app a run asks for is added once when the settings hold it; otherwise t
   assert.match(addApp('Words', 'moon', ['shop']).why, /moon.*Known names: repo, shop/);
   assert.match(addApp('```browser\n{ no\n```', 'shop', ['shop']).why, /not valid JSON/);
   assert.match(addApp('Words', '', []).why, /names none/);
+});
+
+test('the app of a repository is found by the repo its settings name', () => {
+  assert.equal(repoApp(apps, 'alpha'), 'shop');
+  assert.equal(repoApp(apps, 'beta'), null);
+  assert.equal(repoApp(apps, null), null, 'no repository matches no app, one with no repo too');
+  assert.equal(repoApp(undefined, 'alpha'), null);
 });

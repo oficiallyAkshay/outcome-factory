@@ -238,11 +238,13 @@ test('a wait on a done ticket goes back once with its state and merged pull requ
   assert.equal(told.length, 2, 'one answer back to the agent');
 });
 
-test('the same wait on a done ticket again fails the step instead of starting again', async () => {
+test('the same wait on a done ticket again holds the step for a recheck: no fault, no question', async () => {
   const { db, go } = world(() => waits(['T-2']));
   db.upsertTicket({ id: 'T-2', source: 'local', intent: 'closed' });
   const res = await go();
-  assert.equal(res.state, 'failed');
+  assert.equal(res.state, 'waiting');
+  assert.ok(res.retryAt > db.now());
+  assert.equal(db.openQuestion('T-1'), null, 'no question for the owner');
   assert.deepEqual(db.ticket('T-1').blockers ?? [], []);
 });
 

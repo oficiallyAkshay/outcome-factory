@@ -86,7 +86,7 @@ test('the CORS preflight allows Idempotency-Key and Last-Event-ID for a listed o
 
 test('a database fault on a lesson update is a 500, not a status validation 400', async () => {
   const db = open();
-  db.setLesson = () => { throw new Error('database is locked'); };
+  db.setLesson = () => { throw new Error('disk I/O error'); };
   const { srv, base } = await serve({}, db);
   const bad = await fetch(`${base}/api/lessons/x`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'nope' }) });
   assert.equal(bad.status, 400);

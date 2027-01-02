@@ -8,7 +8,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { methodOf, kindOf as workKind, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, currentDesign, designPath, lookOwed, designYes, isMatchBack } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, currentDesign, designPath, lookOwed, designYes, isMatchBack, worksOn, judgesOn, workSession } from './design-gate.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
@@ -16,7 +16,7 @@ import { designAudit } from './audit-shape.mjs';
 import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
-import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, wroteOn } from './questions.mjs';
+import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, askFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, wroteOn } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, machineStepAsk, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { typeOfPage, keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
@@ -177,6 +177,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A failure held with no question (it could not be asked, it failed the same way after "Try again", or a new engine version came,
     // src/until.mjs) runs its step again once its hold time has come. Before, the job asked again, found the answer, and held again.
     if (prior?.state === 'waiting' && prior.output?.failure && prior.output.asked == null && !prior.output.joins) {
+      // The step stays waiting until the hold holdFailure wrote has passed, whatever its kind and however often the run is woken.
+      const until = prior.output.until;
+      if (until?.kind === 'time' && until.at > db.now()) return { state: 'waiting', step: sid, retryAt: until.at };
       db.setStep(run, sid, 'redo');
       prior = db.step(run, sid);
     }
@@ -361,7 +364,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
     // Each redo of this run (a conflict or failed checks sends the build again) opens its once-only send-backs of the answer's shape again
     // (as src/end-checks.mjs undoneBack does): a send-back used up by an earlier round never stops the redo's own fault. Redos are bounded.
-    const redoTag = () => { const n = redosOf(db, ticket.id, run); return n ? `:redo${n}` : ''; };
+    const redoTag = () => redoTagOf(db, ticket.id, run);
     // Why the step starts (src/db.mjs START_WHY): from what it was left in, then a send-back or a retry. Only a start anew counts toward a loop.
     let taken = []; // the keys of the instructions the agent of this step was last started with
     let why = { running: 'restart', interrupted: 'resume', waiting: 'answer', redo: 'redo', failed: 'retry' }[prior?.state] ?? 'first';
@@ -374,6 +377,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       }
       db.setStep(run, sid, 'running');
       db.startedStep(run, sid, why);
+      // Part-way: the step answered and waited for news, or its answer was sent back. After any other start (a restart or a fault may have
+      // cut it before its prompt was sent) earlier steps may have worked since, so the session needs the whole prompt.
+      const waited = prior?.output?.asked || prior?.output?.joins || prior?.output?.quiet || prior?.output?.release;
+      const anew = !(why === 'send-back' || (why === 'answer' && waited));
       why = 'send-back';
       try {
         let out, live = null, since = null, landing = null;
@@ -406,9 +413,23 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const instructions = takeInstructions(db, ticket.id, run, sid, taken);
           // Only send-backs pending: the step resumes the session they name. Any other news (an answer, a changed ticket) starts fresh.
           const pending = db.entries(ticket.id, 'instruction').filter(x => taken.includes(x.key));
-          const resume = pending.length && pending.every(x => x.body.session) ? pending.at(-1).body.session : undefined;
+          let resume = pending.length && pending.every(x => x.body.session) ? pending.at(-1).body.session : undefined;
           // A step that goes on in an earlier step's session (`session`: that step's id) gets its whole prompt in that session.
-          const follows = !resume && step.session ? sessionOf(db, ticket.id, run, step.session).session : undefined;
+          let follows = !resume && step.session ? sessionOf(db, ticket.id, run, step.session).session : undefined;
+          // A design run has one working session, and it alone decides where a working step goes on, whatever session a send-back names.
+          const work = worksOn(runbook, step.id) ? workSession(db, ticket.id, run) : null;
+          const mine = sessionOf(db, ticket.id, run, step.id).session;
+          if (work) {
+            // Only the new lines go to a step that answered there and goes on part-way, or that a send-back starts again. Every other start
+            // sends the whole prompt: after another step's work, or with a changed ticket text, a line alone does not say what to do.
+            const goes = mine === work && pending.length > 0 && !pending.some(x => x.key.startsWith('changed:')) && (!anew || pending.some(x => /^(redo|look-change):/.test(x.key)));
+            resume = goes ? work : undefined;
+            follows = goes ? undefined : work;
+          }
+          // A step that judges goes on only in a session it answered from itself: it never sees how the work was made.
+          if (judgesOn(runbook, step.id)) { follows = undefined; if (resume !== mine) resume = undefined; }
+          // News, not a refusal of this step's own answer: the agent reads other words with it (adapters/agent/cli.mjs sendBackPrompt).
+          const goesOn = !!work && pending.some(x => !x.body.session || /^(redo|look-change|answer|n|release|quiet):/.test(x.key));
           // The run package carries the kept lessons of the ticket's scope and the recent merges on the paths its text
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           // An outcome review has no repository of its own: its run package then holds no recent merges.
@@ -434,7 +455,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const baseAt = closed ? null : await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           since = db.entrySeq();
-          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step: does, index: step.index, ticket: live, run, outputs, instructions, landing, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }, 'transient', { agentTimeout: true }); }
+          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step: does, index: step.index, ticket: live, run, outputs, instructions, landing, resume, follows, ...(goesOn && { goesOn }), lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }, 'transient', { agentTimeout: true }); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
           const own = baseNow !== baseAt && hub?.directPaths?.length ? await Promise.resolve(dirOf().then(d => d && hub.ownCommits?.(d, baseAt))).catch(() => []) ?? [] : [];
@@ -543,7 +564,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
               return `${b} is already done or cancelled${prs.length ? `, its result is in merged pull request ${prs.join(', ')}` : ', find its result on the main branch'}`;
             }).join('; ');
             if (refuse(`wait-closed:${at}${redoTag()}`, `You ended with status waiting, but every ticket you named is already done or cancelled, so a wait would end at once. ${state}. Nothing holds you: read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${gone.join(', ')}, which are already done or cancelled`), { kind: 'fatal', shape: true }), rules.classes);
+            // The same closed wait again is no fault of the engine to stop on: the tickets it names are over, so what it waited for has
+            // happened. The step is held for one recheck and starts again, asking nothing (live, 2026-12-31: a build stopped after 3 closed waits).
+            db.addEntry({ ticket: ticket.id, kind: 'note', key: `wait-closed-held:${run}:${sid}${redoTag()}`, body: { text: `The agent waited on ${gone.join(', ')}, which are already done or cancelled. The step starts again after a short hold; nothing is asked.` } });
+            const until = db.now() + DEFAULT_POLICY.recheck;
+            db.setStep(run, sid, 'waiting', { held: 'hold', until: time(until) });
+            return { state: 'waiting', step: sid, retryAt: until };
           }
           on = still;
           // A wait on a ticket in no work stream would never end (live, 2026-12-18: a run filed its prerequisite with no parent and
@@ -969,6 +995,9 @@ async function pickAnswer(db, { run, sid, step, prior, ticket, runbook, scope, a
 // A blocked agent's question: it is joined to another ticket's, goes back to the agent once for what it lacks (AGAIN), or is
 // asked, and the step waits for the answer (the result).
 const AGAIN = Object.freeze({ again: true });
+// The tag a redo of this run gives its once-only send-back keys (src/end-checks.mjs): each round's send-back is its own.
+const redoTagOf = (db, ticket, run) => { const n = redosOf(db, ticket, run); return n ? `:redo${n}` : ''; };
+
 async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo, runbook = null, outputs = {} }) {
   const labelOf = c => String(typeof c === 'string' ? c : c?.label ?? '').trim().toLowerCase();
   // A question for what his last answer on this ticket already granted, with the named thing unchanged, never goes to him again, however
@@ -1074,6 +1103,13 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
   // one retry that says what is missing; a second bare question fails the step with that reason.
+  // A look question of a design run is the owner's yes to pictures the engine holds: when the agent left out its recommendation or
+  // its evidence, the engine fills them from the question's own choices and pictures, so the step does not fail on a bare ask.
+  if (step.kind === 'agent' && isDesign(runbook) && aboutLook({ ...q, choices: shown })) {
+    const pics = attachments.map(a => a.name).filter(Boolean);
+    if (!q.suggestion) q.suggestion = labelOf(shown[0] ?? '') || 'Approve this look';
+    if (!(Array.isArray(q.evidence) ? q.evidence.length : q.evidence)) q.evidence = pics.length ? pics.slice(0, 6) : ['the look drawn for this ticket'];
+  }
   const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
   if (lacks) {
     if (refuse(`ask-lacks:${at}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) return AGAIN;
@@ -1205,8 +1241,8 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) return AGAIN;
   }
   // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
-  const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
-  if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+  const long = step.kind === 'agent' ? [...titleFaults(q.text), ...askFaults(q)] : [];
+  if (long.length && refuse(`ask-title:${at}${redoTagOf(db, ticket.id, run)}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
   // Another ticket's open question with this cause, class and choices: this ticket waits on it and takes its answer. The look and the
   // ask run in one tick with no wait between them, so runs that stop at once make one question (src/cause.mjs).
   const joins = bk && db.tx(() => {

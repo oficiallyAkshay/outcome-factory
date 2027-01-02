@@ -242,6 +242,13 @@ const CREATED_MS = 60 * 60_000;
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
+// A file lies under a `directPaths` entry when it is that path or below it. One `*` in an entry stands for one whole folder name,
+// so `projects/*/inbox` covers the inbox of a project the setting does not list yet.
+export function underPath(file, entry) {
+  const want = entry.replace(/\/$/, '').split('/'), got = String(file).split('/');
+  return got.length >= want.length && want.every((w, i) => w === '*' ? got[i] !== '' : w === got[i]);
+}
+
 export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, settleMs = 5000, readToken, limiter, keepDir, ...more } = {}) {
   // more.kernel: the engine's kernel. None: one is made here from run, the lenders and keepDir (the folder of the kept answers).
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
@@ -1299,7 +1306,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async strayOnBase(from, to, { own = [] } = {}) {
       if (!to) return [from];
       const c = await compare(from, to);
-      if (c?.status !== 'ahead') return [to];
+      // An answer with no status (a spent limit answers a message, an empty answer is null) shows nothing about the move: like a
+      // failed read of the base head, that checks nothing.
+      if (typeof c?.status !== 'string') return [];
+      if (c.status !== 'ahead') return [to];
       const stray = [];
       // The merged pull requests read once, newest first: a merge commit is named in its pull request the moment it merges, while
       // the commit's own pull request list, and a message that names the number (a rebase merge keeps the commit's own message), may not say so.
@@ -1326,7 +1336,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await commitOf(sha).catch(() => null))?.files;
           unread = !files;
-          if (files && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
+          if (files && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => underPath(n, d))))) return true;
         }
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
         if (prs.some(p => p?.merged_at)) return true;
@@ -1364,6 +1374,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // A step that rebased or fast-forwarded onto a moved base holds the other writers' commits above `from` too: those are no
       // push of the step. The commits the worktree made itself are the ones its reflog records as a commit, a pick or a merge (a fast-forward onto the moved base is no merge of its own).
       try {
+        // The repository's own checkout is shared: timed jobs commit their notes there, so its reflog holds commits that are no step's.
+        // Only a worktree made for the run (a linked one) tells which commits a step made.
+        const [gd, cd] = (await Promise.all([run('git', ['rev-parse', '--absolute-git-dir'], { cwd: dir }), run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir })])).map(x => String(x).trim());
+        if (gd === cd) return [];
         const above = String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`], { cwd: dir })).split('\n').filter(Boolean);
         const made = new Set(String(await run('git', ['reflog', '--format=%H %gs', 'HEAD'], { cwd: dir })).split('\n')
           .filter(l => /^\w+ (commit|rebase \(pick\)|cherry-pick|merge )/.test(l) && !/: Fast-forward$/.test(l)).map(l => l.split(' ')[0]));

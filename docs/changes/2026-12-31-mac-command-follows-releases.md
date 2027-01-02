@@ -1,0 +1,1 @@
+A Mac's Pool Shark command now follows each new release by itself: the job service installs it and checks it, the command points at it, and a release that fails its check leaves the last good one in use.

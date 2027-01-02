@@ -31,8 +31,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { guardedReader, mask, remember } from '../../src/secrets.mjs';
 import { burstOf, CELL_CLIENT, addressOf, takesAddress, cellCmd } from '../../src/burst.mjs';
-import { hasOf, repoNeedsOf, lacking, PLACES } from '../../src/needs.mjs';
-import { watchRemote } from '../group-track.mjs';
+import { hasOf, repoNeedsOf, lacking, PLACES, BROWSER_NEED } from '../../src/needs.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 import { alive } from '../../src/proc-start.mjs';
@@ -89,6 +88,7 @@ export const resetOf = text => { const t = Date.parse(/resets? (?:at|on) (\d{4}-
 const KEEP = 4 * 1024 * 1024;
 // The job command names itself before its lines ('[cell] ', '[poolshark] ', '[runner] ': STEP_LINE reads the same); any name is read.
 export const BROWSER_LINES = /^\[[^\]\s]+\] browser-lines (\[.*\])\s*$/;
+export const SESSION_LINE = /^\[[^\]\s]+\] session (\{.*\})\s*$/; // the agent session the job ran in: { id, resumed?, why? } (cell/client.mjs)
 export const HELPER_LINES = /^\[[^\]\s]+\] helpers (\[.*\])\s*$/; // how each helper of the job's step ended (cell/client.mjs)
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
@@ -164,18 +164,24 @@ function guardOf(g = LOAD_GUARD) {
 }
 
 // How the agent of a step says what this place lacks: the engine then runs the step at a place that has it and asks nobody. The names are
-// those of the settings; '' for a step on this machine when no other place has more.
+// those of the settings; '' for a step on this machine when no other place has more. `browser`: the job names an app, so its browser is proven
+// by code before its agent starts (a place that cannot start one refuses the job), and no place is said to lack it.
 // A machine whose sheet says it reaches the live engine: its jobs hold the address and a token (cell/receiver/index.mjs engineEnv).
-export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token.\n';
-export function needsNote(far, place) {
-  const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:'));
+export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token. ' +
+  'The engine restarts often and is back within 5 minutes: an answer 502, 503 or 504 ("engine away"), a refused connection or no answer means wait, never that this machine lacks the engine. Make each read with `curl --max-time 20 --retry 60 --retry-delay 5 --retry-max-time 330 --retry-connrefused`, and give that command 6 minutes. ' +
+  'Before you send a write again, read whether the first one was taken. When the engine is still away after that, commit your work and end blocked with "needs": ["engine"]: the step waits on this machine and goes on here.\n';
+// A machine whose sheet says it has the board data: its jobs are told where the copy is (cell/receiver/index.mjs boardEnv).
+export const BOARD_COPY = 'This machine has a copy of the board database: its file is in $OF_BOARD_COPY. Open it read only. It is as old as the time of the file: read what must be live from the engine.\n';
+export function needsNote(far, place, browser = false) {
+  const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:') && !(browser && n === BROWSER_NEED));
   if (place === 'here' && !more.length) return '';
   return `This machine has: ${has[place].filter(n => !n.startsWith('repo:')).join(', ') || 'no special thing'}. Another machine has, and this one lacks: ${more.join(', ') || 'nothing that is listed'}. ` +
-    'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["signed-in-browser"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
+    'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["' + (browser ? 'desktop-app' : BROWSER_NEED) + '"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
     'Name a need only from that list: "engine" is the live engine, "desktop-app" an app to build or open, "long-run" more time than the limit. Never make up a name; a name off the list is refused. ' +
     'A passing fault is no need of a machine: when the push screen does not answer, GitHub or the network refuses for a while (a rate limit, a network fault) or a sign-in lapses, end blocked with no "needs" and say the fault in "result": the step then waits and runs again. ' +
     'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +
     'A headless browser is no such thing: a step that needs no sign-in uses one here.\n' +
+    (place !== 'here' && has[place].includes('board-data') ? BOARD_COPY : '') +
     (place !== 'here' && has[place].includes('engine') ? ENGINE_LINK : '');
 }
 
@@ -192,7 +198,12 @@ const NO_PICTURES = 'A picture does not come back from this machine: when the st
 // told it (remoteNote), and the job service stops the job at it: one number on both sides.
 // How long after a job's limit the engine still waits for its answer: the job service stops it there, saves its edits and pushes.
 export const REMOTE_GRACE = 3 * 60_000;
-export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
+// A null timeoutMin is a machine with no limit of its own (the engine's own Mac): the step's limit stands, and a step with none gets
+// NO_LIMIT_MIN, the longest job the receiver of that machine takes (cell/receiver/lib.mjs OWN_MAX_TIMEOUT_MINUTES).
+export const NO_LIMIT_MIN = 24 * 60;
+export const jobMinutes = (timeoutMs, timeoutMin = 120) => timeoutMin === null
+  ? Math.max(1, Math.min(NO_LIMIT_MIN, Math.ceil((timeoutMs || NO_LIMIT_MIN * 60_000) / 60_000)))
+  : Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
 // A job that is stopped at its limit loses its checkout, and with it the edits no commit holds (live, 2026-12-22: two jobs in a row
 // were stopped at 60 minutes, and the second left nothing on the branch). So the agent there starts a saver first: SAVE_LEAD before
 // the stop (half the job, when the job is shorter than twice that) it commits every edit as one commit with the message
@@ -258,7 +269,7 @@ export const homeNote = (needs = needsNote(null, 'other')) => `\nYou run on anot
 export const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 export const COMES_HOME = path => PICTURE.test(path) || String(path).startsWith(`${REPORT_FOLDER}/`);
 export const PICTURES_MARK = 'of: pictures';
-// In place of picturesNote for a step with helpers: the job service pushes what they and the agent drew.
+// In place of picturesNote for a drawing, with helpers or without: the job service pushes what they and the agent drew.
 export const HELPER_PICTURES = `The machine brings the folder ${REPORT_FOLDER}/design back by itself: commit nothing from it.\n`;
 export const PICTURES_PUSH = branch => `git add -f -- <the paths> && git commit -q -m "${PICTURES_MARK}" && git push origin HEAD:${branch}`;
 export const picturesNote = branch => `Pictures and reports: each picture your RESULT names (a screenshot, the picture of a choice or a finding) and each report it names (a file of .report/) is a file in your checkout, its path relative to the checkout's top folder. Never commit it with your work. ` +
@@ -279,6 +290,9 @@ export async function picturesCommit(git, dir, tip) {
 
 // Lifts the pictures commit `tip` (picturesCommit) off: its files go into the worktree `dir` at their paths, first added to the
 // worktree's ignore list so no `git add` takes them. The caller then follows `parent` in place of `tip`. Running it twice does no harm.
+// A folder of a drawing (.report/design/<screen>/ or the shared style) comes home whole: a file it holds here and not there was deleted
+// there, and goes. Left here it would count as a change of the page, and every new picture would look too old. A commit without the page
+// of a screen is no whole folder and removes nothing. The pictures (shots/) and today's screens (today/) are never touched.
 export async function liftPictures(git, dir, tip, { parent, paths }) {
   const set = String(await git(['-C', dir, 'config', '--worktree', '--path', '--get', 'core.excludesFile']).catch(() => '')).trim();
   const file = set || resolve(dir, String(await git(['-C', dir, 'rev-parse', '--git-path', 'info/exclude'])).trim());
@@ -286,6 +300,14 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   const lines = paths.map(p => `/${p.replace(/[\\*?[!#]/g, c => `\\${c}`)}`).filter(l => !had.has(l));
   if (lines.length) { mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, lines.map(l => `${l}\n`).join('')); }
   await git(['-C', dir, 'restore', `--source=${tip}`, '--worktree', '--', ...paths.map(p => `:(literal)${p}`)]);
+  const top = `${REPORT_FOLDER}/design/`, names = async a => String(await git(['-C', dir, ...a])).split('\0').filter(Boolean);
+  const drawn = [...new Set(paths.filter(p => p.startsWith(top)).map(p => p.slice(top.length).split('/')).filter(p => p.length > 1).map(p => p[0]))].filter(id => id !== 'shots' && id !== 'today');
+  for (const at of drawn.map(id => `${top}${id}/`)) {
+    const there = new Set(await names(['ls-tree', '-r', '-z', '--name-only', tip, '--', at]));
+    if (at !== `${top}shared/` && !there.has(`${at}index.html`)) continue;
+    // Untracked files only: git itself moves the others with the branch.
+    for (const p of await names(['ls-files', '-z', '--others', '--', `:(literal)${at}`])) if (!there.has(p) && !p.endsWith('/')) rmSync(join(dir, p), { force: true });
+  }
   return parent;
 }
 
@@ -328,7 +350,7 @@ setInterval(() => {
 export function remoteCall(o) {
   const key = o.cmd.join('\0'), at = (o.now ?? Date.now)(), drop = new Set([...(DROPPED.get(key) ?? [])].filter(([, t]) => at - t < DROP_MS).map(([f]) => f));
   // The engine passes no key along: the machine that runs the job gives it every key of its own vault (cell/receiver/keys.mjs).
-  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }) };
+  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }), ...(drop.has('--session') && { session: undefined }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
     if (!flag || !call[OPTIONAL.get(flag)]) throw e;
@@ -387,7 +409,7 @@ export const jobRepos = ({ cmd, cwd, env, spawner, waitMs }) => runJob({ cmd, ar
 // { code, out }, or null for no answer in 30 seconds or a command that did not start. A command that does not know the verb gives a
 // code other than 0 or no JSON line, and the engine composes the sheet (src/sheets.mjs).
 export const jobSheet = ({ cmd, host, cwd, env, spawner, waitMs }) => runJob({ cmd, args: ['sheet', ...(host ? ['--host', host] : [])], cwd, env, spawner, waitMs });
-const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address']]); // flag: the call's field that adds it
+const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address'], ['--session', 'session']]); // flag: the call's field that adds it
 // The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
 // one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.
 const DROPPED = new Map();
@@ -396,7 +418,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, needs, steps = false, signal, onNote, onSession, onBrowserLines, helpers, onHelpers, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, needs, steps = false, signal, onNote, onSession, onBrowserLines, helpers, onHelpers, session: goesOn, onAgentSession, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -408,8 +430,10 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');
     // The helpers of the step go in a file. A command that refuses them refuses the call: never sent again without them.
     if (helpers) { const file = join(dir, 'helpers.json'); writeFileSync(file, JSON.stringify(helpers), { mode: 0o600 }); args.push('--helpers', file); }
-    let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
-    const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
+    // The session the job goes on in ({ id, prompt }): the machine there falls back to the whole prompt by itself.
+    if (goesOn) { const file = join(dir, 'session.json'); writeFileSync(file, JSON.stringify(goesOn), { mode: 0o600 }); args.push('--session', file); }
+    let child, guard, out = '', err = '', id = null, settled = false, timer;
+    const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} rmSync(dir, { recursive: true, force: true }); };
     const settle = (fn, v) => { if (settled) return; settled = true; tidy(); fn(v); };
     // The cancel is sent and its answer waited for with a time limit, off the stop: the error leaves at once and carries the promise
     // (`stopping`, ./remote.mjs stopJob) for the one who saves the step's work.
@@ -430,8 +454,7 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
         guard.on('error', () => {}); guard.unref();
       } catch {}
     };
-    // guarded: the command holds a token in its environment, which the shared watcher does not have: the step's own guard cancels.
-    if (child.pid) { unwatch = guarded ? null : watchRemote(child.pid, idFile, cmd, ownGuard); if (!unwatch) ownGuard(); }
+    if (child.pid) ownGuard();
     signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });
@@ -442,6 +465,8 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
         // The lines a job wrote in browser-runs.jsonl on the other Mac, sent back with its answer (cell/client.mjs): the engine writes them in its own.
         const b = BROWSER_LINES.exec(l);
         if (b) { try { onBrowserLines?.(JSON.parse(b[1])); } catch {} continue; }
+        const g = SESSION_LINE.exec(l);
+        if (g) { try { onAgentSession?.(JSON.parse(g[1])); } catch {} continue; }
         const h = HELPER_LINES.exec(l);
         if (h) { try { onHelpers?.(JSON.parse(h[1])); } catch {} continue; }
         const m = JOB_LINE.exec(l);
@@ -462,7 +487,7 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
       // The last line the command wrote has no newline when the job ends at once: it is a line too.
       if (line) { const l = line; line = ''; read([l]); }
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
-      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !HELPER_LINES.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
+      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !HELPER_LINES.test(l) && !SESSION_LINE.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
       const told = lines.some(l => !LANE_LINE.test(l)) ? lines.filter(l => !LANE_LINE.test(l)) : lines;
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);

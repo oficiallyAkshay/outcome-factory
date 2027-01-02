@@ -38,6 +38,22 @@ export function describeDifferences(held, rows, newer = () => false, show = 5) {
   return `${changed.length} row(s) differ${top.length ? ` in ${top.join(', ')}` : ''}${changed.length ? ` (${changed.slice(0, show).join(', ')}${changed.length > show ? ', ...' : ''})` : ''}, ${onlyRead} only in the read, ${onlyHeld} only held${first}`;
 }
 
+// Every difference as its own entry: the route, the ticket id, the field, the held value and the value of the full read. A row only
+// held or only in the read gives one entry with the field `(row)`. At most `max` entries, so a torn board never fills a disk.
+export function listDifferences(held, rows, newer = () => false, max = 1000, route = '/api/tickets') {
+  const out = [], cut = v => { const t = JSON.stringify(v); return t === undefined ? null : t.length > 200 ? `${t.slice(0, 200)}...` : t; };
+  const ids = new Set(rows.map(r => r.id));
+  for (const r of rows) {
+    if (newer(r.id)) continue;
+    const h = held.get(r.id);
+    if (!h) { out.push({ route, ticket: r.id, field: '(row)', held: null, full: 'a row' }); continue; }
+    if (JSON.stringify(r) === JSON.stringify(h)) continue;
+    for (const k of new Set([...Object.keys(r), ...Object.keys(h)])) if (JSON.stringify(r[k]) !== JSON.stringify(h[k])) out.push({ route, ticket: r.id, field: k, held: cut(h[k]), full: cut(r[k]) });
+  }
+  for (const id of held.keys()) if (!ids.has(id) && !newer(id)) out.push({ route, ticket: id, field: '(row)', held: 'a row', full: null });
+  return out.slice(0, max);
+}
+
 // How many rows differ between the held map and the rows of a full read (a row missing on either side counts).
 // `newer(id)` says the held row came after the read: a row the stream moved past the read's change number differs because the read is
 // old (a full read of a big board takes seconds, and an agent step moves rows meanwhile), which is no fault of the stream.
@@ -154,6 +170,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
     }
     s.behindSince = d > 0 && s.heldChange < full.change ? since : null; // equal rows are current, whatever the change number
     const r = judge({ differences: d, heldChange: s.heldChange, boardChange: full.change, behindSince: s.behindSince, now: now(), info: d > 0 ? describeDifferences(s.held, full.rows, isNewer(full)) : null });
+    if (d > 0) r.list = listDifferences(s.held, full.rows, isNewer(full));
     s.last = full.change;
     // A first difference that stands while the held board is at the read's change number is healed, as a window heals itself: the held board is read again and the reading is kept as good,
     // with its rows named. Killing the front process on one such difference is what kept the alarm coming back, each patch excusing one

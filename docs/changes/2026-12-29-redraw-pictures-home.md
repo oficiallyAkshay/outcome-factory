@@ -1,0 +1,1 @@
+The pictures of a design's redraw come back from another machine by themselves, as those of a first drawing did. When pictures are still missing, the drawing is asked for them twice at most in a round; before, a new folder name each time let the same request repeat without end.

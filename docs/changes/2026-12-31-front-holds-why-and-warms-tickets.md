@@ -1,0 +1,1 @@
+The front process now holds the why of a ticket as it holds a ticket, keeps the tickets the window read lately warm, and judges a held sum or ticket by the window's own saves instead of every job's save, so these reads no longer wait for a busy reader thread at 4 or more jobs.

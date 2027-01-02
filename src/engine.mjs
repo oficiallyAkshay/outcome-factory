@@ -30,7 +30,9 @@ import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, pictureFolders, refusalLines, protectedOnly, approvalKey } from './screen.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { mask, scrub, secretReaderOf, onLimit, onConnectFault, connectFaults } from './secrets.mjs';
+import { useVaults } from './sign-in-live.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
+import { cellRescue, cellRemoval } from '../adapters/agent/cell-records.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
 import { mergeCauses } from './cause.mjs';
@@ -119,6 +121,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   const burst = burstOf(a.agent?.burst);
   onConnectFault(x => db?.alarm?.(x)); // one alarm that names 1Password Connect when it cannot be read (src/secrets.mjs)
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
+  // The sign-in of an app reads its 1Password item with the engine's own reader (src/sign-in-live.mjs vaultLogin).
+  useVaults(secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'sign-in' }), a.agent?.secretVaults ?? []);
   const designJob = designJobFor(a.tracker, cfg.runbooks); // a look ticket takes the design job when the install holds its runbook
   const adapters = {
     tracker: trackerOf(a.tracker?.kind)?.make({ ...a.tracker, ...(a.agent?.designSkill && { designSkill: a.agent.designSkill }) }, { scope: a.repos ? { repos: names, repoInfo: repoMap } : {}, limiter: db && writeLimiter(db), designJob })
@@ -129,7 +133,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     npmMachines: async () => [await localMachine(npmCli())],
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg, { browserDeps, stateDir }) : cliAgent(agentCfg, { address: a.github?.repo, browserDeps, stateDir }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg, { browserDeps, stateDir }) : cliAgent(agentCfg, { address: a.github?.repo, browserDeps, stateDir }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'railway-token' }), paceMs: 30_000, rescue: cellRescue(a.agent?.burst, a.agent?.secretVaults ?? [], secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'railway-token' }), t => console.log(t)), removed: cellRemoval(t => console.log(t)), log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
     githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
@@ -151,6 +155,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     ...(cfg.web && { web: cfg.web }), // the app page it serves: the close step of page work checks it (src/page-source.mjs)
     ...(cfg.designMethod && { designMethod: cfg.designMethod }), // the design method a board requires (src/design-method.mjs)
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
+    ...(a.agent?.browser?.apps && { browserSettings: a.agent.browser.apps }), // the apps' design defaults (src/design-defaults.mjs)
     ...(cfg.updaters?.length && { updaters: cfg.updaters }),
   };
   const out = screened(adapters, { screen: rules.screen, db, names: openNames });
@@ -425,7 +430,7 @@ export function routedAgent(repos, cfg, { browserDeps, stateDir } = {}) {
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: home?.path } }) }, cfg.cwd ? { address: home?.github, placeNeeds, browserDeps, stateDir } : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo'), address: home?.github, placeNeeds }));
     const r = repoOf(repos, name);
     if (!r) throw Object.assign(new Error(`no repo ${name ?? '(none)'} in adapters.repos`), { faultCause: 'unknown-repo' });
-    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { address: r.github, releaseNotes: r.releaseNotes ?? /\/outcome-factory$/.test(r.github ?? ''), needs: r.needs, placeNeeds, browserDeps, stateDir }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { address: r.github, needs: r.needs, placeNeeds, browserDeps, stateDir }));
   };
   // The done report of an outcome reads the board and writes a document: it needs no repository, so a label that names a repository
   // the engine no longer lists (a retired one) never stops it. It runs in the plain folder of an outcome review.
@@ -437,7 +442,7 @@ export function routedAgent(repos, cfg, { browserDeps, stateDir } = {}) {
     branchPrefix: cfg.branchPrefix,
     remote: cfg.remote, // the remote and base branch the design review and the landing read (adapters/agent/cli.mjs)
     base: cfg.base,
-    get remoteSlots() { return far && { ...reachOf(far, repos, cfg.burst), jobNeeds }; }, // read at each use: a reload of the repositories counts at once
+    get remoteSlots() { return far && { ...reachOf(far, repos, cfg.burst), jobNeeds, ...(cfg.browser?.apps && { browserApps: cfg.browser.apps }) }; }, // read at each use: a reload of the repositories counts at once
     setRunbooks: books => { jobNeeds = jobNeedsOf(books); }, // the needs of each job's steps (src/needs.mjs)
     // A reload that changes adapters.agent.remoteSlots (slots, repos, home): placement reads the new settings at once, and each
     // repository's agent is made anew at its next step. A run already on the other machine keeps its place: a lower count stops
@@ -502,6 +507,6 @@ export default async function engine({ config, db }) {
   process.env.OF_CONFIG ??= resolve(config);
   const built = await buildEngine(loadConfig(config, { job: true }), { db, job: true });
   nameKernel(built.kernel); // a caller in this job that is handed no kernel uses this one, not a bare one of its own
-  built.adapters.door ??= remoteDoor(); // a job holds no API server: its plans go to the serving engine's door (src/remote-door.mjs)
+  built.adapters.door ??= remoteDoor({ ownRun: true }); // a job holds no API server: its plans go to the serving engine's door (src/remote-door.mjs)
   return built;
 }

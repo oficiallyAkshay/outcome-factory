@@ -18,7 +18,7 @@ The number adds five parts. Each part is computed again from the stored runs, en
 | Part | Adds |
 | --- | --- |
 | Starts with no rule | Each run started in the window that records no rule that allowed it. |
-| Rules not borne out | Each run that names one of `a` to `f` that the stored facts do not show. |
+| Rules not borne out | Each run that names one of `a` to `g` that the stored facts do not show. |
 | Loops | Each ticket started more than 3 times in one hour, with the same record at the end of each of those runs. |
 | Overdue starts | Each ticket for which a cause cleared more than 1 hour ago, that the start plan would place now, and that has not started. |
 | No run | 1 when no run started in the window. |
@@ -40,6 +40,7 @@ The start writes which rule allowed it:
 | `c` | What stopped the run cleared: a holder of its slots ended, the slot count rose, a person's order change moved it into the running set, heat ended, or a hold is gone. A run that ended by a restart, a crash, a time limit or an unreachable machine clears at once. |
 | `d`, `e` | A retry time or a new engine release came. Both resume the waiting run under its own id. |
 | `f` | The owner answered, chose Try again, restarted or reopened the ticket. |
+| `g` | The look of the review at a finished proof line that is not met is due ([what the engine files](ticket-engine.md#fix-tickets-the-engine-files)). |
 
 A start with none of these is refused. The card reads `held: nothing changed since its last run ended (<cause>)`. The engine files one fix ticket for it, and raises one alarm when it cannot. It does this once for each ticket and each unchanged record, and only when the start plan placed the ticket.
 
@@ -77,7 +78,7 @@ Every agent call writes a `session:<run id>:<step>:<n>` entry when the first (in
 
 A step of the ticket that starts again, in the same run or in a new one, goes on in its own session when that session is on the machine that runs the step, the preset has a resume flag (only `claude-code` has one) and no answer ended it. The call sends the resume flag with that session id and the handover only, and the `resumed` entry says `how: session` and names the session. A session that ended with an answer or a fatal stop of the session itself is not continued. A passing fault (a rate limit, an outage, a lost login) leaves it cut off. A second cut continues the same session again and writes a new `resumed` entry.
 
-A session that does not start (another account, cleaned history, too long to continue) falls back once, in the same step, to a new session with the whole prompt and the handover. The entry keeps `how: handover` and `why` holds the reason. A step cut off before its init line has no session. A preset with no resume flag, a step on another machine and a Railway cell take the handover path and give their reason in `why`.
+A session that does not start (another account, cleaned history, too long to continue) falls back once, in the same step, to a new session with the whole prompt and the handover. The entry keeps `how: handover` and `why` holds the reason. A step cut off before its init line has no session. A preset with no resume flag, a step on another machine and a Railway cell take the handover path and give their reason in `why`. The working steps of a design run are the exception: they go on in their session on another machine too ([parallel design runs](../design/parallel-design-runs.md#one-working-session)).
 
 The Claude Code CLI (2.1.357) keeps a session under the folder it ran in, and it also resumes that session from another folder, so the new run keeps its own worktree folder.
 

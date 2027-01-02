@@ -231,9 +231,9 @@ test('a cancel answered before the job ended: the status is asked until it has; 
   assert.deepEqual([old.out, old.state, old.saved], [`job ${JOB} cancelled: its worker was stopped\n`, 'ended', null]);
   const oldDone = await told({ cancel: { state: 'already-done' } });
   assert.deepEqual([oldDone.out, oldDone.state, oldDone.saved], [`job ${JOB} was already done; nothing to cancel\n`, 'ended', null]);
-  // The engine's wait is short and the job goes on: no end and no save is claimed, and the answer comes inside the wait.
+  // The engine's wait is short and the job goes on: no end and no save is claimed, and the answer comes inside the wait. The client budgets 5/6 of it; the bound adds room for the start of its process on a busy runner.
   const t0 = Date.now(), on = await told({ cancel: { state: 'cancelled' }, polls: [[202, { jobId: JOB, status: 'running' }]], env: { OF_WAIT_MS: '600' } });
-  assert.ok(Date.now() - t0 < 600);
+  assert.ok(Date.now() - t0 < 600 + 4000);
   assert.deepEqual([on.code, on.state, on.saved, on.seen[0].query], [0, 'running', null, '?hold=0']);
   const lost = await told({ cancel: { state: 'cancelled' }, polls: ['drop'], env: { OF_WAIT_MS: '600' } });
   assert.deepEqual([lost.code, lost.state, lost.saved], [0, null, null]);
@@ -419,4 +419,43 @@ test('a fixed machine: --at and the Keychain token serve every verb; no other pl
 test('a push command whose code span closes on its own line names the job branch, not one with a backtick', () => {
 	for (const end of ['`', '`.', '`,']) assert.equal(otherBranchPush(`Save the work with \`git add -A &&\ngit push origin HEAD:of/b-1${end}`, 'of/b-1'), null, end);
 	assert.match(otherBranchPush('git push origin HEAD:of/b-2`', 'of/b-1'), /push to branch of\/b-2, but/);
+});
+
+test('the session a job goes on in is sent beside the whole prompt, and the answer names the session it ran in', async () => {
+  const s = await standIn(), dir = tmp(), file = join(dir, 'session.json'), session = { id: 'aaaaaaaa-0000-4000-8000-000000000001', prompt: 'the faults' };
+  takes(s, done({ exitCode: 0, result: 'ok', session: { id: session.id, resumed: true } }));
+  try {
+    writeFileSync(file, JSON.stringify(session));
+    const r = await client(s, ['--session', file]);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual([posts(s)[0].body.prompt, posts(s)[0].body.session], ['do the work', session]);
+    assert.match(r.err, /^\[cell\] session \{"id":"aaaaaaaa-0000-4000-8000-000000000001","resumed":true\}$/m);
+    writeFileSync(file, 'no json');
+    assert.equal((await client(s, ['--session', file])).code, 2);
+    assert.equal(posts(s).length, 1);
+  } finally { await s.close(); }
+});
+
+// Live, 2026-12-30: a job sent while the service stopped slept for the whole time limit of its jobs, and one was never taken.
+test('a job sent while the service stops asks again within 30 seconds, for longer than three tries, and starts once the service takes it', async () => {
+  const s = await standIn();
+  let n = 0;
+  s.on('POST', /^\/run$/, body => (++n <= 6 ? [503, { draining: true, error: 'restarting' }, { 'retry-after': '7200' }] : [202, { jobId: body.jobId, status: 'queued' }]));
+  s.on('GET', /^\/jobs\//, (_, req) => [200, { jobId: new URL(req.url, 'http://x').pathname.split('/')[2], exitCode: 0, result: 'ok' }]);
+  const slept = [];
+  let out = '';
+  try {
+    const code = await main(['run', '--kind', 'judgment', '--repo', 'repo-a', '--branch', 'of/a', '--timeout', '120', '--host', s.url], { env: { CELL_TOKEN: TOKEN, CELL_STATE_DIR: tmp() }, stdin: async () => 'work', stdout: t => { out += t; }, stderr: () => {}, sleep: async ms => { slept.push(ms); } });
+    assert.deepEqual([code, out, posts(s).length], [0, 'ok\n', 7]);
+    assert.deepEqual(slept.slice(0, 6), Array(6).fill(30_000), 'never the 7200 s the service named');
+  } finally { await s.close(); }
+  // A stop that outlasts the wait ends as not taken.
+  const long = await standIn();
+  long.on('POST', /^\/run$/, () => [503, { draining: true }, { 'retry-after': '30' }]);
+  let t = 0;
+  try {
+    const code = await main(['run', '--kind', 'judgment', '--repo', 'repo-a', '--branch', 'of/a', '--timeout', '10', '--host', long.url], { env: { CELL_TOKEN: TOKEN, CELL_STATE_DIR: tmp() }, stdin: async () => 'work', stdout: () => {}, stderr: () => {}, now: () => t, sleep: async ms => { t += ms; } });
+    assert.equal(code, 3);
+    assert.ok(posts(long).length > 10);
+  } finally { await long.close(); }
 });

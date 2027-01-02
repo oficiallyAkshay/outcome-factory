@@ -13,6 +13,8 @@ export function recordMissing(db, id, { run, step }, { missing = [], findings = 
   return !!db.addEntry({ ticket: id, kind: 'note', key: `${MISSING}${id}:${run}:${all.length + 1}`,
     body: { text: empty ? 'Nothing is left open now.' : `Left open, for the review of the outcome: ${said.join('; ')}`.slice(0, 1500), run, step, missing, findings } });
 }
+// Whether a record leaves work open. A part with the state live is a check the build handed over: the review reads it, and alone it is no open part.
+export const leftOpen = m => m.missing.some(p => p.state !== 'live') || m.findings.length > 0;
 // The record of the ticket's last run that wrote one: { missing, findings }, each step's newest, with the key and the time of the newest entry (`at`, `time`).
 export function missingOf(db, id) {
   const all = recordsOf(db, id), last = all.at(-1);

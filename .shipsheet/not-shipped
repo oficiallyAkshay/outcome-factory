@@ -1,0 +1,18 @@
+# Files a merge can change with no change file and no release (Shipsheet reads this list, one glob a line).
+# Anything the release reads (scripts/release-scope.mjs, RELEASE_PATHS in release.yml) is not listed here.
+tests/**
+site/**
+assets/**
+seed/**
+docs/*.md
+docs/changes/**
+docs/guides/**
+docs/reference/**
+docs/reports/**
+docs/brand/**
+.github/notes/**
+.github/CONTRIBUTING.md
+.github/pull_request_template.md
+.github/workflows/gate.yml
+AGENTS.md
+README.md

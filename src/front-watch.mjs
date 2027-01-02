@@ -3,6 +3,16 @@
 // the port itself (a first start that fails ends the engine, so a port in use is no silent loop): a window that is open keeps its page while the front process is away.
 import { sleep } from './time.mjs';
 import { backoff } from './until.mjs';
+import { writeFileSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+
+// The file in the board state that holds each difference of the last bad or healed reading.
+export const DIFFERENCES_FILE = 'reader-differences.json';
+export function writeDifferences(stateDir, r, at = Date.now()) {
+  if (!stateDir || !Array.isArray(r?.list) || !r.list.length) return false;
+  const file = join(stateDir, DIFFERENCES_FILE);
+  try { writeFileSync(`${file}.tmp`, JSON.stringify({ at: new Date(at).toISOString(), healed: !!r.healed, count: r.differences ?? r.list.length, differences: r.list }, null, 1)); renameSync(`${file}.tmp`, file); return true; } catch { return false; }
+}
 
 const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500, MAX_WAIT_MS = 60_000;
 
@@ -39,17 +49,59 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
   return { watch, launch, state };
 }
 
-// One live reading from the front process. It is kept; a bad one raises one alarm and ends the front process, which the watcher then
-// starts again. The change goes off at the first difference, so the engine answers every read again.
+// One live reading from the front process. It is kept. A bad one raises one alarm and stops one route only: the front process drops its kept
+// answers of the ticket list (src/front.mjs reading), so the engine answers that list until the next reads are kept again. The front process
+// is not ended and the `reader` change is not switched off: the other routes (questions, config, stats, runs, lanes, next) keep their
+// answers, because the held board of the sample is the ticket list and no other route.
 // `judged()` says whether the stream carries each moved row (the `changes` change is on). While it does not, a window learns of a moved row
 // only from a `board` signal and the held board of the sample cannot equal a full read; the kept answers of the reader never come from the
 // stream, so that difference is no fault of the reader and is not judged.
-export function keepReading({ guard, alarm, kill, judged = () => true }, r) {
-  if (!judged()) { guard.reading('reader', { ok: true, detail: `not judged: the stream carries no moved rows while changes is off (${r.detail})`, each: true }); return false; }
+// A change a fault switched off comes back by itself once the fault is gone: its passed record is valid, no owner override is off and no
+// difference from a full read stands against it. Runs on a timer, so an idle board with no live reading still recovers. Each change it
+// switches on ends its alarm. Gives the changes it switched on.
+export function reviveOff({ guard, clear = () => {} }) {
+  const back = [];
+  for (const c of ['changes', 'reader']) {
+    try { if (guard.mayTurnOn?.(c)) { guard.turnOn(c); clear(`trial:${c}`); back.push(c); } else if (guard.active?.(c)) clear(`trial:${c}`); } catch { /* the next look tries again */ } // a change that is on has no fault to show: an alarm an older engine left ends
+  }
+  return back;
+}
+
+export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, judged = () => true, stateDir = null }, r) {
+  writeDifferences(stateDir, r); // every difference by route, ticket and field, judged or not
+  // The changes stream a fault switched off (a lock in an older engine, or a fault long gone) comes back at the next reading, when its passed record is valid and no
+  // difference from a full read stands against it: the window's reads need its moved rows, and nothing else ever switched it on again. Its alarm ends with it.
+  try { if (guard.mayTurnOn?.('changes')) { guard.turnOn('changes'); clear('trial:changes'); } } catch { /* the next reading tries again */ }
+  // Each difference is a line of the engine log (at most 100 a reading, the file holds the rest), not only the count.
+  if (Array.isArray(r?.list)) for (const d of r.list.slice(0, 100)) log(`reader difference: ${d.route} ${d.ticket} ${d.field} held ${d.held} full ${d.full}`);
+  if (!judged()) {
+    guard.reading('reader', { ok: true, detail: `not judged: the stream carries no moved rows while changes is off (${r.detail})`, each: true });
+    // A reader a fault or a passing difference switched off still comes back while changes is off: that reading holds no difference to wait on, and the early return once left the engine answering every read.
+    try { if (guard.mayTurnOn?.('reader')) { guard.turnOn('reader'); clear('trial:reader'); } } catch { /* the timer tries again */ }
+    try { if (guard.settle?.('reader')) clear('trial:reader'); } catch { /* the next reading tries again */ }
+    return false;
+  }
   guard.reading('reader', { ok: r.ok, detail: r.detail, each: true });
-  if (r.ok) return false;
-  guard.turnOff('reader');
-  alarm({ key: 'trial:reader', text: `the front process restarted after a bad reading: ${r.detail}` });
-  try { kill(); } catch { /* it is gone already */ }
+  if (r.ok) {
+    try { clear('trial:reader'); } catch { /* the next good reading clears it */ } // a good reading ends the alarm of a bad one
+    // A passed trial that is still valid switches the reader on by itself, with no hand step (a difference keeps it off until a newer trial passes).
+    try { if (guard.mayTurnOn?.('reader')) guard.turnOn('reader'); } catch { /* the next good reading tries again */ }
+    try { if (guard.settle?.('reader')) clear('trial:reader'); } catch { /* the next good reading tries again */ } // a difference no later reading repeats ends
+    return false;
+  }
+  // One difference switches the reader off at once: the window's reads go to the engine in full until a newer trial passes.
+  try { guard.differ?.('reader', r.detail); } catch { /* the file cannot be written: the front still drops its kept list */ }
+  alarm({ key: 'trial:reader', text: `the reader is off after a difference from a full read, and the engine answers the window's reads: ${r.detail}` });
   return true;
+}
+
+// A trial a database lock failed is tried again once its short rest is over, never a day later: the change comes back by itself within minutes and
+// its alarm ends. Single flight; gives the change it switched on, or null. `trials` maps a change to its quick trial.
+export async function retryLocked({ guard, trials, clear = () => {} }) {
+  for (const [c, quick] of Object.entries(trials)) {
+    const e = guard.entry(c);
+    if (!guard.lockPending?.(c) || e.override === 'off' || guard.active(c) || guard.rests(c)) continue;
+    try { if (await guard.revive(c, quick) === 'new') { clear(`trial:${c}`); return c; } } catch { /* the next look tries again */ }
+  }
+  return null;
 }

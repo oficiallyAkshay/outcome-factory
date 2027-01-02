@@ -1,0 +1,1 @@
+The hourly Spillproof pin check now runs a pin pull request's failed checks again each hour, up to 3 attempts, and the alarm names the check and step that still fails. Before, a check that failed inside a step was run again once only, so one flaky test in the repository blocked the pin for good and the alarm said only that checks were not passing.

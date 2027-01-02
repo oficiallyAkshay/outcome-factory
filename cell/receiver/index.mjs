@@ -27,11 +27,13 @@
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
+import { sendRecords, notePushed, linesOf } from './records.mjs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, OWN_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { createFan, fanFault } from './fan.mjs';
@@ -48,17 +50,22 @@ export const WAIT_MAX_MS = 20_000;
 // What /run takes for a call beside the fields of every job.
 export const CALL_OPTIONS = Object.freeze(['maxTokens', 'textOnly']);
 const DEFAULT_TIMEOUT_MIN = 15;
+// How long a read of the older services' jobs is kept, and how often it is read again while one is there.
+const OLDER_TTL_MS = 1000;
 const TIMEOUT_GRACE_MS = 30_000;
 const KEEP_MS = 14 * 24 * 3600 * 1000;
 const STEP_READ_MS = 500;
 // The commit that brings pictures home, as the engine reads it (adapters/agent/remote.mjs).
 const PICTURES_MARK = 'of: pictures';
 const PICTURES_DIR = '.report/design';
+// The answer of a drawing: its RESULT line lists the pictures.
+// A brief of a change names today's saved screens ("today") the same way (live: they stayed here and the brief failed for want of them).
+const NAMES_PICTURES = /^\W*RESULT:.*"(?:pictures|today)"\s*:\s*\[\s*["{]/m;
 const GIT_MS = 120_000;
 // How often a running job's lent GitHub token is asked for again: Pool Shark gives the same one until 10 minutes before its end.
 const RENEW_MS = 5 * 60_000;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
-// The capture the agents of a job with helpers run by hand, as OF_CAPTURE.
+// The capture the agents of a job run by hand, as OF_CAPTURE: a redraw takes its pictures without helpers.
 const CAPTURE_SCRIPT = fileURLToPath(new URL('./capture.mjs', import.meta.url));
 const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
@@ -80,9 +87,18 @@ export const limiterEnv = b => (typeof b?.limiter?.url === 'string' && /^https?:
 // The live engine, for a job on a Mac whose settings hold the engine link (cell/mac.mjs `engine`): its address and the file token, which
 // opens every route but the owner-only ones. A machine with no link gives neither, and the token is masked in all the job writes.
 export const engineEnv = env => (env?.CELL_ENGINE_ADDRESS && env?.CELL_ENGINE_TOKEN ? { OF_ENGINE_ADDRESS: env.CELL_ENGINE_ADDRESS, OF_ENGINE_TOKEN: env.CELL_ENGINE_TOKEN } : {});
+// The copy of the board on this Mac, for a job: the folder, named only when the file in it can be read (cell/mac.mjs `boardDir`).
+export const boardEnv = (env, readable = f => { fs.accessSync(f, fs.constants.R_OK); return true; }) => {
+	if (process.platform !== 'darwin' && !env?.CELL_BOARD_DIR) return {};
+	const dir = env?.CELL_BOARD_DIR || path.join(env?.HOME || os.homedir(), '.outcome-factory', 'board');
+	try { return readable(path.join(dir, 'state', 'work.db')) ? { OF_BOARD_COPY: path.join(dir, 'state', 'work.db') } : {}; } catch { return {}; }
+};
 export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
+// The owner names of the repository addresses a job works with are public: a setting that holds one is no key, and hiding it breaks every address that names it.
+export const ownersOf = addresses => new Set(addresses.map(a => String(a ?? '').split('/')[0].toLowerCase()).filter(Boolean));
+export const withoutOwners = (values, addresses) => { const own = ownersOf(addresses); return values.filter(v => !(typeof v === 'string' && own.has(v.toLowerCase()))); };
 function mask(text, values) {
 	let out = String(text ?? '');
 	for (const v of values) if (typeof v === 'string' && v.length >= 6) out = out.replaceAll(v, '[redacted]');
@@ -99,6 +115,19 @@ function spentOf(rec) {
 	const usage = Object.fromEntries(TOKEN_COUNTS.filter(k => Number.isFinite(rec?.[k])).map(k => [k, rec[k]]));
 	return { ...(Object.keys(usage).length ? { usage } : {}), ...(Number.isFinite(rec?.total_cost_usd) ? { cost: rec.total_cost_usd } : {}) };
 }
+const SESSION_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+// The Claude session a job with a repository ran in, for the job that goes on in it. An older Pool Shark names none.
+const sessionOf = rec => (SESSION_RE.test(rec?.session_id ?? '') ? { session: { id: rec.session_id } } : {});
+// A session can end as too long after it worked here, so the new one looks before it starts.
+const AFTER_LOST = 'An earlier session of this job ended before it was done and may have worked in this checkout. Run `git status` and `git log -5` first, keep what is there and do not redo it.\n\n';
+// Why the session a job named cannot go on here, or null. Pool Shark says it (`session_lost`); one that does not know --resume refuses the call.
+function sessionLost(r) {
+	if (r.timedOut || r.aborted) return null;
+	let rec = null;
+	try { rec = JSON.parse(String(r.stdout).trim()); } catch { /* a refused call prints no JSON */ }
+	if (rec?.session_lost === true) return String(rec.reason ?? '') || 'the session is not on this machine';
+	return r.code === 2 && /unknown argument --resume/.test(String(r.stderr)) ? 'the Pool Shark of this machine cannot go on in a session' : null;
+}
 // What the stored answer of a job says of its work; empty when it says nothing.
 const keptOf = body => (body && 'saved' in body ? { saved: body.saved, ...(body.nothing ? { nothing: true } : {}), ...(body.unsaved ? { unsaved: body.unsaved } : {}) } : {});
 const sha256 = text => createHash('sha256').update(String(text)).digest();
@@ -112,7 +141,7 @@ export function validBranch(b) {
 }
 
 // Why a /run body cannot be taken, or null. repos: the machine's own list, { short name: owner/name }.
-export function bodyError(body, repos) {
+export function bodyError(body, repos, maxMinutes = REMOTE_MAX_TIMEOUT_MINUTES) {
 	if (body === null || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'body must be one JSON object');
 	const { kind, prompt, model, timeoutMin, repo, address, branch, permissionMode, detach, steps, caller, parent, jobId, maxTokens, textOnly } = body;
 	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
@@ -120,7 +149,7 @@ export function bodyError(body, repos) {
 	if (body.browser !== undefined && !(body.browser && typeof body.browser === 'object' && typeof body.browser.run === 'string' && body.browser.run)) return refuse(400, 'browser must be an object with a run');
 	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
 	if (model !== undefined && !(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/.test(model))) return refuse(400, 'model must be a model id');
-	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= REMOTE_MAX_TIMEOUT_MINUTES)) return refuse(400, `timeoutMin must be a whole number from 1 to ${REMOTE_MAX_TIMEOUT_MINUTES}`);
+	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= maxMinutes)) return refuse(400, `timeoutMin must be a whole number from 1 to ${maxMinutes}`);
 	for (const [name, v] of [['detach', detach], ['steps', steps]]) if (v !== undefined && typeof v !== 'boolean') return refuse(400, `${name} must be true or false`);
 	for (const [name, v] of [['caller', caller], ['parent', parent]]) if (v !== undefined && !(typeof v === 'string' && NAME_RE.test(v))) return refuse(400, `${name} must be a short name`);
 	if (maxTokens !== undefined && !(Number.isSafeInteger(maxTokens) && maxTokens >= 1)) return refuse(400, 'maxTokens must be a whole number, 1 or more');
@@ -137,6 +166,10 @@ export function bodyError(body, repos) {
 	}
 	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name');
 	if (permissionMode !== undefined && !(repo !== undefined && MODES.includes(permissionMode))) return refuse(400, `permissionMode needs repo and branch, and is one of ${MODES.join(', ')}`);
+	if (body.session !== undefined) {
+		if (repo === undefined) return refuse(400, 'session needs repo and branch');
+		if (!(body.session && typeof body.session === 'object' && SESSION_RE.test(body.session.id ?? '') && typeof body.session.prompt === 'string' && body.session.prompt.trim())) return refuse(400, 'session must be { id, prompt }: a session id and the words it goes on with');
+	}
 	if (body.fan !== undefined) {
 		if (repo === undefined) return refuse(400, 'fan needs repo and branch');
 		const why = fanFault(body.fan);
@@ -146,14 +179,14 @@ export function bodyError(body, repos) {
 }
 
 /** The `poolshark run` arguments of one job in `dir`; the prompt goes on stdin. Without --cwd Pool Shark runs every job in one shared folder; it refuses --cwd beside --text-only. */
-export function runArgs(body, dir) {
+export function runArgs(body, dir, resume = null) {
 	const args = ['run', '--kind', body.kind, '--json', '--caller', body.caller ?? 'service', '--timeout', String(body.timeoutMin ?? DEFAULT_TIMEOUT_MIN)];
 	if (body.model) args.push('--model', body.model);
 	if (body.repo === undefined) {
 		if (body.maxTokens) args.push('--max-tokens', String(body.maxTokens));
 		if (body.textOnly) return [...args, '--text-only'];
 	}
-	args.push('--cwd', dir, ...(body.permissionMode ? ['--permission-mode', body.permissionMode] : []));
+	args.push('--cwd', dir, ...(resume ? ['--resume', resume] : []), ...(body.permissionMode ? ['--permission-mode', body.permissionMode] : []));
 	return args;
 }
 
@@ -163,8 +196,8 @@ export function runArgs(body, dir) {
  * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none. pins: ./config-repos.mjs
  * receiverRepos, or none.
  */
-export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, log: logTo = () => {} }) {
+export function createService({ config, token, checkouts, keys, command: baseCommand = ['poolshark'], swap = null, env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
+	sendRecords: sendOut = null, health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, platform = process.platform, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -175,14 +208,19 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	stateFolder(jobsDir);
 	// An older receiver may still be finishing its jobs after a change: its folders and its records are not ours to clear.
 	const retiringDir = env.CELL_RETIRING_DIR ?? '';
-	const older = retiringDir ? retiring(retiringDir).length > 0 : false;
+	const fileOf = id => path.join(jobsDir, `${id}.json`);
+	// A job's record holds the process that runs it: a record whose process is alive and is not this one belongs to another service
+	// (one that left no socket, or an older version that holds the port), so it is not cut off and its folders are not cleared.
+	const write = (id, rec) => writeState(fileOf(id), `${JSON.stringify({ ...rec, ...(rec.state === 'done' ? {} : { pid: process.pid }) })}\n`);
+	const read = id => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { return null; } };
+	const runsElsewhere = rec => rec?.state !== 'done' && Number.isInteger(rec?.pid) && rec.pid !== process.pid && (() => { try { process.kill(rec.pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } })();
+	const elsewhere = new Set(fs.readdirSync(jobsDir).map(n => n.replace(/\.json$/, '')).filter(id => JOB_ID_RE.test(id) && runsElsewhere(read(id))));
+	const sockets = retiringDir ? retiring(retiringDir).length > 0 : false;
+	const older = sockets || elsewhere.size > 0;
 	if (!older) fs.rmSync(runDir, { recursive: true, force: true });
 	stateFolder(runDir);
 	const callsDir = path.join(config.scratch, 'jobs');
 	if (!older) fs.rmSync(callsDir, { recursive: true, force: true }); // the folders of calls a restart cut off
-	const fileOf = id => path.join(jobsDir, `${id}.json`);
-	const write = (id, rec) => writeState(fileOf(id), `${JSON.stringify(rec)}\n`);
-	const read = id => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { return null; } };
 	const finishedAs = (status, body) => ({ state: 'done', status, body, endedAt: new Date(now()).toISOString() });
 	// The ended jobs, oldest first, so a prune reads no record: thousands of calls end in a day.
 	const ended = new Map(); // id -> when it ended
@@ -200,7 +238,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const id = name.replace(/\.json$/, '');
 		const rec = JOB_ID_RE.test(id) ? read(id) : null;
 		if (JOB_ID_RE.test(id)) found.push([id, rec?.state === 'done' ? Date.parse(rec.endedAt) || 0 : now()]);
-		if (!JOB_ID_RE.test(id) || rec?.state === 'done' || older) continue;
+		if (!JOB_ID_RE.test(id) || rec?.state === 'done' || sockets || elsewhere.has(id)) continue;
 		const reason = 'the job service restarted while this job ran; it was not started again';
 		write(id, finishedAs(200, { jobId: id, ...(rec?.address && { address: rec.address }), exitCode: 1, reason, saved: null, unsaved: reason }));
 	}
@@ -213,11 +251,49 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const callSlots = config.callSlots === undefined ? null : { limit: config.callSlots, inUse: 0, line: [] };
 	const slotsOf = body => (callSlots && body.repo === undefined ? callSlots : jobSlots);
 	const shown = s => s && { limit: s.limit, inUse: s.inUse };
+	// The jobs the older services (their sockets in retiringDir) still run, by kind: they share this machine, so the two together
+	// never pass one limit. Read from each one's /room, kept for OLDER_TTL_MS, and read again each second while one is there.
+	let olderUse = { jobs: 0, calls: 0 }, olderAt = -Infinity, olderRead = null, olderTimer = null;
+	const olderOf = slots => (slots === jobSlots ? olderUse.jobs : olderUse.calls);
+	const room = socketPath => new Promise(resolve => {
+		const out = http.request({ socketPath, method: 'GET', path: '/room', headers: { authorization: `Bearer ${token}`, 'x-protocol-version': String(PROTOCOL_VERSION) }, timeout: 2000 }, r => {
+			const chunks = [];
+			r.on('data', c => chunks.push(c));
+			r.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve(null); } });
+			r.on('error', () => resolve(null));
+		});
+		out.on('error', () => resolve(null));
+		out.on('timeout', () => out.destroy());
+		out.end();
+	});
+	const readOlder = () => {
+		if (!retiringDir) return Promise.resolve();
+		olderRead ??= (async () => {
+			const next = { jobs: 0, calls: 0 };
+			for (const socketPath of retiring(retiringDir)) {
+				const r = await room(socketPath);
+				const n = x => (Number.isInteger(x?.inUse) && x.inUse > 0 ? x.inUse : 0);
+				next.jobs += n(r?.slots);
+				// An older service with no line of its own for calls counts them with its jobs.
+				if (callSlots) next.calls += n(r?.callSlots);
+				else next.jobs += n(r?.callSlots);
+			}
+			olderUse = next;
+			olderAt = now();
+			// A slot an older job gave back goes to the first in each line.
+			for (const slots of [jobSlots, callSlots]) while (slots?.line.length && slots.inUse + olderOf(slots) < slots.limit) { slots.inUse++; slots.line[0](true); }
+			if (olderTimer && !next.jobs && !next.calls && !retiring(retiringDir).length) { clearInterval(olderTimer); olderTimer = null; }
+		})().finally(() => { olderRead = null; });
+		return olderRead;
+	};
+	const olderFresh = () => (now() - olderAt < OLDER_TTL_MS ? Promise.resolve() : readOlder());
+	const watchOlder = () => { if (!olderTimer && retiringDir && retiring(retiringDir).length) { olderTimer = setInterval(() => { readOlder(); }, OLDER_TTL_MS); olderTimer.unref(); } };
+	watchOlder();
 	const limits = () => ({ slots: shown(jobSlots), callSlots: shown(callSlots) });
 	// Resolves with true once the slot is taken, in the order of arrival, or with false after holdMs, at a drain and when the caller hangs up.
 	const takeSlot = (slots, res) => new Promise(resolve => {
 		if (res.destroyed) return resolve(false);
-		if (slots.inUse < slots.limit) { slots.inUse++; return resolve(true); }
+		if (slots.inUse + olderOf(slots) < slots.limit) { slots.inUse++; return resolve(true); }
 		const leave = got => {
 			clearTimeout(timer);
 			res.off('close', gone);
@@ -327,7 +403,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	}
 
 	// The job's helpers. Each is its own `poolshark run` in the same checkout, with its own mark for what it leaves running.
-	function helpersOf(job, body, { cwd, env: helperEnv, brief, signal }) {
+	function helpersOf(job, body, { cwd, env: helperEnv, brief, signal, command }) {
 		let count = 0;
 		const start = async (node, promptText, { signal: stop, minutes }) => {
 			const dir = path.join(job.dir, `helper-${count++}`);
@@ -349,7 +425,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return createFan({ fan: body.fan, store: path.join(config.stateDir, 'fan'), cwd, start, signal, say: line => say(job, line), now });
 	}
 
-	// The pictures the helpers and the agent drew come home as one commit on the branch (the engine lifts it off), with no agent
+	// The pictures a drawing's helpers and agent made come home as one commit on the branch (the engine lifts it off), with no agent
 	// asked to: the job's finish pushes it. Every git here runs in the job's own environment, so its hooks stay on.
 	async function keepPictures(job, cwd, branch, jobGit) {
 		if (branch === 'main' || branch === 'master') return;
@@ -386,6 +462,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const fail = (reason, status = 200) => ({ status, body: { jobId: id, exitCode: 1, reason } });
 		let work = null, given = {}, answer, stoppedMain = false, browserRun = null, browserLines = [];
 		try {
+			// A job that names the signed-in browser gets its own from this machine (src/receiver-browser.mjs), before anything else: a machine that
+			// cannot serve it (a Railway cell holds no browser) refuses in about a second, with no key read, checkout or agent, and the engine sends
+			// the run to the next place, asking no one. A browser that started is ended by the `finally` below however the job ends.
+			if (body.browser && browserJob) {
+				browserRun = await browserJob({ request: body.browser, signal });
+				// A job cancelled while it waited is not a refusal: the run goes to no other place.
+				if (!browserRun.ok) return fail(signal.aborted ? 'cancelled before it started' : `${browserRun.code}: ${browserRun.reason}`);
+			}
 			if (job.address) {
 				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, limiterOff: limiterOff(body), step: text => { addStep(job, text); wake(job); } });
 				if (work.error) { const error = redact(work.error, job.secrets), { code } = work; work = null; return { status: 422, body: { jobId: id, error, ...(code && { code }) } }; }
@@ -395,18 +479,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			let why = null;
 			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
 			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
-			// A job that names the signed-in browser gets its tab from the worker browser of this Mac (src/receiver-browser.mjs): a refusal fails the job
-			// here, and the engine sends the run to its own Mac, asking no one.
-			if (body.browser && browserJob) {
-				browserRun = await browserJob({ request: body.browser });
-				if (!browserRun.ok) return fail(`${browserRun.code}: ${browserRun.reason}`);
-			}
-			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
-			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
-				...(body.fan && { OF_CAPTURE: CAPTURE_SCRIPT }) };
+			job.secrets.push(...withoutOwners(Object.values(given), [job.address, ...Object.values(repos)]), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
+			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...boardEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
+				OF_CAPTURE: CAPTURE_SCRIPT };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
 			const cwd = work?.dir ?? path.join(callsDir, id);
+			// The Pool Shark in use when the job starts is the one it ends with, its helpers too: a swap moves the next job only.
+			const command = swap ? swap.command() : baseCommand;
 			job.state = 'running';
 			write(id, { state: 'running', address: job.address });
 			const lentDone = lender ? await lendReads(job, childEnv) : null;
@@ -427,24 +507,38 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 					// The signed-in browser is the main agent's alone.
 					const helperEnv = { ...childEnv };
 					for (const k of Object.keys(browserRun?.env ?? {})) delete helperEnv[k];
-					fan = helpersOf(job, body, { cwd, env: helperEnv, brief: work.brief ?? '', signal: helping.signal });
+					fan = helpersOf(job, body, { cwd, env: helperEnv, brief: work.brief ?? '', signal: helping.signal, command });
 					const first = await fan.before();
 					if (first.ok) block = first.text;
 					else answer = { jobId: id, lane: null, account: null, exitCode: 1, result: '', reason: outOfTime ? timedOutWords : first.reason };
 				}
 				if (!answer) {
-					const leftMs = fan ? Math.max(60_000, minutes * 60_000 - (now() - began)) : minutes * 60_000;
-					const r = await exec(command[0], [...command.slice(1), ...runArgs(fan ? { ...body, timeoutMin: Math.ceil(leftMs / 60_000) } : body, cwd)], {
-						env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${body.prompt}${block ? `\n\n${block}` : ''}`, signal, killGraceMs,
-						timeoutMs: leftMs + TIMEOUT_GRACE_MS,
-					});
+					const main = (prompt, resume) => {
+						const leftMs = fan || went ? Math.max(60_000, minutes * 60_000 - (now() - began)) : minutes * 60_000;
+						return exec(command[0], [...command.slice(1), ...runArgs(fan || went ? { ...body, timeoutMin: Math.ceil(leftMs / 60_000) } : body, cwd, resume)], {
+							env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${prompt}${block ? `\n\n${block}` : ''}`, signal, killGraceMs,
+							timeoutMs: leftMs + TIMEOUT_GRACE_MS,
+						});
+					};
+					// The job goes on in the session it names, with that session's own words. A session that cannot go on here (it is gone, it is
+					// too long, or this Pool Shark cannot do it) costs no try: the same job starts a new one with the whole prompt.
+					let went = false, lost = null, r = null;
+					if (body.session) {
+						r = await main(body.session.prompt, body.session.id);
+						went = true;
+						lost = sessionLost(r);
+						if (lost && !signal.aborted) { say(job, `the session could not go on, so a new one starts: ${redact(lost, job.secrets).slice(0, 200)}`); r = null; }
+					}
+					r ??= await main(`${lost ? AFTER_LOST : ''}${body.prompt}`);
 					stoppedMain = r.timedOut || r.aborted;
 					answer = readOutput(id, r, job);
+					if (answer.session && body.session) Object.assign(answer.session, lost ? { resumed: false, why: redact(lost, job.secrets).slice(0, 300) } : { resumed: true });
 					if (fan && answer.exitCode === 0) {
 						const rest = await fan.after(answer.result);
 						if (!rest.ok) Object.assign(answer, { exitCode: 1, reason: outOfTime ? timedOutWords : rest.reason });
-						else await keepPictures(job, cwd, body.branch, childEnv);
 					}
+					// A redraw has no helpers: its answer names the pictures it took (live, 2026-12-29: they stayed here, and the design was drawn again each time).
+					if (work && answer.exitCode === 0 && (fan || NAMES_PICTURES.test(answer.result))) await keepPictures(job, cwd, body.branch, childEnv);
 				}
 			} finally {
 				clearTimeout(clock);
@@ -452,7 +546,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				clearInterval(reading);
 				readSteps(job);
 				read = lentDone?.() ?? {};
-				if (browserRun?.ok) browserLines = await browserRun.finish({ keys: Object.keys(given).length > 0 });
+				if (browserRun?.ok) { browserLines = await browserRun.finish({ keys: Object.keys(given).length > 0 }); browserRun = null; }
 				// A script the job put in the background would run on for hours, with no one to read its result, and keep the machine full.
 				const left = await endLeft(`CELL_JOB_SETTINGS=${childEnv.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
 				if (left) log(`job ${id} left ${left} processes running: ended`);
@@ -463,6 +557,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);
 		} finally {
+			// A job that ended before its agent (a failed checkout, unreadable keys, a cancel) still ends the browser it started.
+			if (browserRun?.ok) await browserRun.finish({ keys: false }).catch(() => {});
 			if (work) job.finish = () => work.finish({ stopped: signal.aborted || /timed out$/.test(answer?.reason ?? ''), exitCode: answer?.exitCode ?? 1, keys: given });
 		}
 	}
@@ -475,7 +571,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (!reason && exitCode !== 0) reason = typeof rec?.reason === 'string' ? rec.reason : String(r.stderr).split('\n').filter(Boolean).slice(-5).join(' | ');
 		reason = redact(reason, secrets).slice(0, 600);
 		const model = rec?.model_run ?? rec?.model;
-		return { jobId: id, lane: rec?.lane ?? null, account: rec?.account ?? null, exitCode, result: typeof rec?.result === 'string' ? redact(rec.result, secrets) : '', ...(model ? { model } : {}), ...(address ? {} : spentOf(rec)), ...(reason ? { reason } : {}) };
+		return { jobId: id, lane: rec?.lane ?? null, account: rec?.account ?? null, exitCode, result: typeof rec?.result === 'string' ? redact(rec.result, secrets) : '', ...(model ? { model } : {}), ...(address ? sessionOf(rec) : spentOf(rec)), ...(reason ? { reason } : {}) };
 	}
 
 	// Runs a job to its stored answer. The slot is taken before this is called and freed whatever happens.
@@ -490,6 +586,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				// Commits that did not reach origin are lost with the checkout: the job then reads as failed, never as done.
 				if (done?.pushRefused && out.body.exitCode === 0) out.body.exitCode = 1;
 				if (done?.patch) out.body.patch = done.patch;
+				notePushed(env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark', job.caller, done?.pushed);
 				Object.assign(out.body, keptOf(done?.unsaved ? { ...done, unsaved: redact(done.unsaved, job.secrets).slice(0, 600) } : done));
 			}
 			// A stopped job with no checkout had nothing to save.
@@ -499,6 +596,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const messages = readMessages(job);
 			if (messages.length) out.body.messages = messages;
 			if (body.steps) out.body.steps = job.steps;
+			// Before the answer is stored (the engine may then remove this cell), its Pool Shark records go to the engine. A failed send is logged and holds nothing.
+			await (sendOut ?? (() => sendRecords({ env, stateDir: env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark', log })))().catch(() => {});
 			write(job.id, finishedAs(out.status, out.body));
 			ended.set(job.id, now());
 			log(`job ${job.id} ended: exit ${out.body.exitCode ?? '-'} status ${out.status}`);
@@ -532,12 +631,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const fullWords = slots => {
 		const held = [...live.values()].filter(j => j.slots === slots).slice(0, HOLDERS_MAX);
 		const list = held.map(j => `${j.caller} ${Math.round((now() - j.since) / 1000)}s${j.cancelled ? ' stopping' : ''}`);
-		return `at capacity: ${slots.inUse} of ${slots.limit} slots busy [${list.join(', ')}]`;
+		return `at capacity: ${slots.inUse + olderOf(slots)} of ${slots.limit} slots busy [${list.join(', ')}]`;
 	};
 
 	const drainingAnswer = () => {
+		// The caller asks again soon, never after the longest time limit left: a slot may be free by then, here or on the next service.
 		const left = Math.max(0, ...[...live.values()].map(j => j.deadline - now()));
-		return refuse(503, 'restarting: running jobs are finishing first', { draining: true }, { 'retry-after': String(left ? Math.ceil(left / 1000) : RETRY_AFTER_S) });
+		return refuse(503, 'restarting: running jobs are finishing first', { draining: true }, { 'retry-after': String(left ? Math.min(RETRY_AFTER_S, Math.ceil(left / 1000)) : RETRY_AFTER_S) });
 	};
 
 	async function postRun(req, res, send) {
@@ -546,7 +646,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (raw === null) return send(refuse(413, `the body is over ${MAX_BODY_BYTES} bytes`));
 		let body;
 		try { body = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
-		const bad = bodyError(body, repos);
+		const bad = bodyError(body, repos, platform === 'darwin' ? OWN_MAX_TIMEOUT_MINUTES : REMOTE_MAX_TIMEOUT_MINUTES);
 		if (bad) return send(bad);
 		// A caller that lost our answer sends its own id again: the job runs once.
 		const seen = () => body.jobId !== undefined && (live.has(body.jobId) || read(body.jobId)) && refuse(409, 'the job was taken before', { seen: true, jobId: body.jobId });
@@ -563,6 +663,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const unfit = await Promise.resolve().then(preflight).catch(e => [String(e?.message ?? e).slice(0, 100)]);
 		if (unfit.length) return send(refuse(503, `this cell cannot take a job: ${unfit.join('; ')}`, { code: 'cell-unfit', failed: unfit }));
 		// At capacity the request is held until a job ends, then refused with no wait named: the caller asks again on its own event.
+		if (!draining) await olderFresh();
 		const got = !draining && await takeSlot(slots, res);
 		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, fullWords(slots))) : seen() ? () => send(seen()) : null;
 		if (not) { if (got) freeSlot(slots); return not(); }
@@ -596,7 +697,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
 		// The address is settled once, here, and kept in the job's record.
-		const job = { id, slots, caller: String(body.caller ?? 'service'), since: now(), address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		const job = { id, slots, caller: String(body.caller ?? 'service'), since: now(), address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...withoutOwners(secrets, [body.address, ...Object.values(repos)])], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
 		try {
 			stateFolder(dir);
 			write(id, { state: 'queued', address: job.address });
@@ -700,13 +801,15 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const route = url.pathname;
 		if (get && route === '/health') {
 			const failed = await unhealthy();
-			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...(poolshark ? { poolshark } : {}), ...(spillproof ? { spillproof } : {}), ...(pins ? { config: pins.health() } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
+			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...((swap?.version() ?? poolshark) ? { poolshark: swap?.version() ?? poolshark } : {}), ...(swap?.alarms().length ? { alarms: swap.alarms() } : {}), ...(spillproof ? { spillproof } : {}), ...(pins ? { config: pins.health() } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
 		}
 		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true, fan: true } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
 		const version = Number(req.headers['x-protocol-version'] ?? PROTOCOL_VERSION);
 		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));
 		if (get && route === '/repos') return send({ status: 200, body: { repos: Object.keys(repos) } });
+		// The engine reads a cell's Pool Shark job records here before it removes the cell (bearer token checked above).
+		if (get && route === '/poolshark/records') return send({ status: 200, body: { records: linesOf(env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark', 'railway', env.RAILWAY_SERVICE_ID ?? 'cell') } });
 		if (get && route === '/sheet') {
 			let body = await sheet();
 			if (body && pins) body = { ...body, config: pins.sheet() };
@@ -714,7 +817,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		}
 		if (get && route === '/room') {
 			// `room` is for a job with a repository; a caller of calls reads callSlots.
-			const why = draining ? 'the service is restarting' : jobSlots.limit === 0 ? 'this machine takes only calls' : jobSlots.inUse >= jobSlots.limit ? 'at capacity' : (await unhealthy()).join('; ');
+			const why = draining ? 'the service is restarting' : jobSlots.limit === 0 ? 'this machine takes only calls' : jobSlots.inUse + olderOf(jobSlots) >= jobSlots.limit ? 'at capacity' : (await unhealthy()).join('; ');
 			return send({ status: 200, body: { room: !why, ...(why ? { reason: why } : {}), ...limits() } });
 		}
 		const m = new RegExp(`^/jobs/(${JOB_ID_PART})(?:/(cancel|message))?$`).exec(route);
@@ -754,7 +857,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		out.end(raw);
 	});
 	// A change of version: the port is freed at once for the new version, and this one answers for its own jobs on a socket until they end.
-	const retire = () => {
+	let retired = null;
+	const retire = () => (retired ??= retireOnce());
+	const retireOnce = () => {
 		const ending = drain();
 		if (!retiringDir) return ending;
 		stateFolder(retiringDir);
@@ -778,6 +883,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const stopAll = () => { for (const job of live.values()) job.ac.abort(); };
 	const close = () => new Promise(resolve => {
 		closed = true;
+		clearInterval(olderTimer);
 		for (const job of live.values()) wakeAll(job);
 		server.close(resolve);
 		server.closeIdleConnections();

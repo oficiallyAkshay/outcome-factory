@@ -4,7 +4,7 @@
 outcome-factory open-stream <name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]
 ```
 
-Opens a work stream for a new repository in one step. The steps are in [Opening a work stream](../filing.md#opening-a-work-stream). Each step reads what is there first and adds only what is missing, so the command is safe to run twice, and it removes nothing.
+Opens a work stream for a new repository in one step. The steps are in [Opening a work stream](ticket-engine.md#opening-a-work-stream). Each step reads what is there first and adds only what is missing, so the command is safe to run twice, and it removes nothing.
 
 | Flag | What it does |
 | --- | --- |

@@ -20,7 +20,7 @@ const look = (more = [], undoable = false) => Object.assign(new Error('blocked')
 // The stub reader: a change when the words ask for blue, nothing for a skip, else agreement.
 const read = async p => { const w = p.split('Written by the owner:')[1].split('\n')[0]; return /blue/i.test(w) ? 'CHANGE' : /\bskip\b/i.test(w) ? 'NONE' : 'GO'; };
 
-function world({ again = false, roles = [], pick = true, during = null, note = null, quote = null, reader = read, more = [], undoable = false } = {}) {
+function world({ bare = false, again = false, roles = [], pick = true, during = null, note = null, quote = null, reader = read, more = [], undoable = false } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'D', source: 's', title: 'The board shows its numbers in a look you approve', body: 'Show me 2 looks to pick from, then build the pick.', job: 'design', intent: 'open', roles });
   db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
@@ -35,7 +35,7 @@ function world({ again = false, roles = [], pick = true, during = null, note = n
     if (step.id === 'review' || step.id === 'final' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
     if (step.id === 'ask') {
       asks++;
-      if (pick && !asked) { asked = true; throw look(more, undoable); }
+      if (pick && !asked) { asked = true; const e = look(more, undoable); if (bare) { delete e.question.suggestion; delete e.question.evidence; } throw e; }
       if (again && db.entries('D', 'instruction').some(x => x.key.startsWith('look-show:'))) { const e = look(more, undoable); e.question.text = 'Which changed look do you pick?'; e.question.choices = e.question.choices.map(c => ({ ...c, label: c.label.replace('Build', 'Build changed'), description: c.description + ' With a blue header.' })); e.question.suggestion = 'Build changed look A'; throw e; }
       return ok(quote ? { design: { pick: quote } } : {});
     }
@@ -187,4 +187,13 @@ test('an ask step that ends done again after that instruction fails with a cause
   assert.equal(r.state, 'failed');
   assert.match(JSON.stringify(w.db.runSteps('D#1')), /was told to show it \(look-show:/);
   assert.ok(!w.ran.includes('build'));
+});
+
+test('a look question that comes with no recommendation and no evidence is asked, not failed', async () => {
+  const w = world({ bare: true });
+  await w.go();
+  const asked = w.db.entries('D', 'question');
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].body.suggestion && asked[0].body.evidence?.length);
+  assert.ok(!w.db.entries('D', 'instruction').some(x => x.key.startsWith('ask-lacks:')));
 });

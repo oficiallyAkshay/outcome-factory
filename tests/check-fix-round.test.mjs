@@ -155,14 +155,14 @@ test('a fix round for a refused note tells the agent to update the open pull req
   assert.match(prompts[1], /`Title:`, `Note:` and `Picture:`/);
 });
 
-// The installed engine holds only the package's files: a script that src/ imports (the note check above) ships with it.
+// The installed engine holds only the package's files: a script that src/ imports ships with it.
 test('every script the engine imports, and each script those import, is in the package', async () => {
   const { readdirSync } = await import('node:fs');
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const importsOf = (text, prefix) => [...text.matchAll(new RegExp(`from '${prefix.replace(/[./]/g, '\\$&')}([\\w-]+\\.mjs)'`, 'g'))].map(m => `scripts/${m[1]}`);
   const todo = readdirSync(new URL('../src/', import.meta.url)).filter(f => f.endsWith('.mjs'))
     .flatMap(f => importsOf(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'), '../scripts/'));
-  assert.ok(todo.includes('scripts/pr-kind.mjs'));
+  assert.ok(todo.includes('scripts/chrome.mjs'));
   const seen = new Set();
   while (todo.length) {
     const s = todo.pop();

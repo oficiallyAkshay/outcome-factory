@@ -72,7 +72,12 @@ test('a save and a read at once, 200 times, while the helper is busy: no read of
       const id = `T-${i}`;
       r.db.upsertTicket({ id, source: 't' });
       made.set(id, Number(r.db.meta('change')));
-      const save = await call(r.port, `/api/tickets/${id}/notes`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"text":"n"}' });
+      // A busy shared runner can hold the engine past the save window once; the window then sends the save again, as the app does.
+      let save;
+      for (let k = 0; k < 3; k++) {
+        save = await call(r.port, `/api/tickets/${id}/notes`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"text":"n"}' });
+        if (save.status !== 503 || !JSON.parse(save.body).saveRefused) break;
+      }
       assert.equal(save.status, 201);
       assert.ok(Number(save.headers['x-change']) >= made.get(id), 'a save answer carries the change number it reached');
       const one = await call(r.port, `/api/tickets/${id}`, { headers: auth });
@@ -118,6 +123,23 @@ test('with the engine held for 10 seconds, every list read is still answered wit
     }, 100);
     assert.ok(worst <= 100, `slowest read ${worst} ms`);
     release();
+  } finally { await r.stop(); }
+});
+
+test('the version is the engine\'s newest answer, read without a wait while the engine is held, and never from an engine that is gone', async () => {
+  const r = await rig({ probeMs: 200 });
+  try {
+    const direct = JSON.parse((await call(r.port, '/api/version')).body);
+    let v; for (let i = 0; i < 50 && v?.headers['x-answered-by'] !== 'front'; i++) { await new Promise(ok => setTimeout(ok, 20)); v = await call(r.port, '/api/version'); }
+    assert.equal(v.headers['x-answered-by'], 'front');
+    assert.deepEqual(JSON.parse(v.body), direct);
+    const go = r.hold(), t = performance.now();
+    assert.equal((await call(r.port, '/api/version')).status, 200);
+    assert.ok(performance.now() - t < 100, 'no wait behind the engine');
+    go();
+    r.wrapped.close(); r.wrapped.closeAllConnections();
+    let gone; for (let i = 0; i < 50 && gone?.status !== 503; i++) { await new Promise(ok => setTimeout(ok, 50)); gone = await call(r.port, '/api/version'); }
+    assert.equal(gone.status, 503, 'the kept version goes with the engine');
   } finally { await r.stop(); }
 });
 
@@ -195,6 +217,19 @@ test('a reading with a difference stops the kept answers, and the next read puts
   } finally { await r.stop(); }
 });
 
+test('a reading with a difference stops the kept ticket list only, and the other routes keep their answers', async () => {
+  const r = await rig();
+  try {
+    for (const path of ['/api/tickets?limit=10&offset=0', '/api/stats']) await call(r.port, path, { headers: auth });
+    for (let i = 0; i < 200 && r.front.keptCount() < 2; i++) await new Promise(ok => setTimeout(ok, 10));
+    assert.equal(r.front.keptCount(), 2);
+    r.front.reading({ ok: false, detail: '41 difference(s)' });
+    assert.equal(r.front.keptCount(), 1, 'the stats answer stays kept');
+    const stats = await call(r.port, '/api/stats', { headers: auth });
+    assert.equal(stats.headers['x-answered-by'], 'front');
+  } finally { await r.stop(); }
+});
+
 test('an engine that hangs is noticed in seconds: reads keep answering, a save is refused at once, and the window goes on when the engine answers again', async () => {
   const r = await rig({ silentMs: 300, probeMs: 50 });
   try {
@@ -243,7 +278,8 @@ test('Start preview as the app calls it, through the front process: the ticket s
   const r = await rig({ api: { repos: { web }, machine: { read: async () => ({ thermal: { state: 'cool' } }) } } });
   const send = (method, body) => call(r.port, '/api/tickets/P-1/preview', { method, headers: { ...auth, 'content-type': 'application/json', 'content-length': JSON.stringify(body).length }, body: JSON.stringify(body) });
   const now = async () => JSON.parse((await call(r.port, '/api/tickets/P-1', { headers: auth })).body).entries.find(e => e.kind === 'question').body.preview;
-  const settled = async () => { for (let i = 0; i < 300; i++) { const p = await now(); if (p.state !== 'starting') return p; await new Promise(k => setTimeout(k, 50)); } throw new Error('still starting'); };
+  // A kept read can still show the ticket before the start (no state yet): wait for a state.
+  const settled = async () => { for (let i = 0; i < 300; i++) { const p = await now(); if (p.state && p.state !== 'starting') return p; await new Promise(k => setTimeout(k, 50)); } throw new Error('still starting'); };
   try {
     r.db.upsertTicket({ id: 'P-1', source: 's', title: 'Site', job: 'build', intent: 'open', repo: 'web' });
     r.db.addEntry({ ticket: 'P-1', kind: 'question', key: 'q1', round: 1, body: { text: 'Take it?', preview: { commit } } });

@@ -10,6 +10,7 @@
 import { ticketOver } from './stage.mjs';
 import { OLD_MERGE_ALARM } from './alarm-classes.mjs';
 import { holdWait } from './until.mjs';
+import { fromOwner } from './inputs.mjs';
 export const ownerClass = cls => !!cls && cls !== 'other';
 // A step the owner refused with Stop on the outbound screen is not retried.
 export const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
@@ -37,7 +38,29 @@ export const handledSince = (db, ticket, sid, how) => { const p = lastPass(db, t
 export function heldUntil(db, ticket, sid, base) {
   const last = handledSince(db, ticket, sid).at(-1);
   if (last?.body?.how !== 'hold') return 0;
+  if (holdEnded(db, ticket, sid, last.body.at ?? 0)) return 0;
   return (last.body.at ?? 0) + holdWait(last.body.n ?? 1, base);
+}
+
+// Whether the cause of a hold written at `since` is gone. Any one of these after the hold ends it:
+//  - the owner answered a question of the ticket;
+//  - a blocker of the ticket that was filed after the hold is done;
+//  - the step started again and the engine itself stopped it (an engine or browser restart, a move to another machine), no fault of its own.
+// A step that fails again by its own fault gets the next hold in the row: the count never starts again.
+export function holdEnded(db, ticket, sid, since) {
+  if (db.saidEntries(ticket).some(e => fromOwner(e) && (e.at ?? 0) > since)) return true;
+  const t = db.ticket(ticket);
+  for (const b of t?.blockers ?? []) {
+    const x = db.ticket(b);
+    if (x && (x.created ?? 0) > since && (x.stage === 'done' || (t.closedBlockers ?? []).includes(b))) return true;
+  }
+  const short = String(sid).split('/').pop();
+  for (const r of db.runsOf(ticket)) {
+    for (const k of db.triesOf(r.id)) {
+      if (k.start > since && (k.step === sid || k.step === short) && (k.ended === 'restart' || k.ended === 'cancelled')) return true;
+    }
+  }
+  return false;
 }
 
 // How many times the step failed with this same error since it last passed (the current failure counts: it is stored first).

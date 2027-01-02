@@ -1,0 +1,1 @@
+A step with local pictures or files, a rewritten branch, a push to the branch its brief names, a browser fault or a lost run folder is no longer pinned to this Mac: it is tried on a remote place first, and only a step that says it needs this machine stays here.

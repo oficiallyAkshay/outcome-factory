@@ -269,7 +269,21 @@ test('an old blocked pin pull request whose check died on first attempt has that
   assert.ok(r.f.calls.some(a => a[0] === 'run' && a[1] === 'rerun' && a[2] === '55' && a.includes('--failed')));
   assert.ok(!r.f.calls.some(a => a[1] === 'rerun' && a[2] === '56')); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
   r = await run(2);
+  assert.ok(r.f.calls.some(a => a[1] === 'rerun' && a[2] === '55')); assert.equal(r.seen.length, 0);
+  r = await run(3);
   assert.ok(!r.f.calls.some(a => a[1] === 'rerun')); assert.match(r.seen[0], /BLOCKED/);
+});
+
+test('a pin pull request blocked by a check that keeps failing in a step names that check after the last attempt', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => {
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+    if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: 3 }] });
+    if (args[0] === 'api' && /\/actions\/runs\/55\/jobs/.test(args[1])) return JSON.stringify({ jobs: [{ name: 'mac', conclusion: 'failure', steps: [{ name: 'Run cargo test', conclusion: 'failure' }] }, { name: 'ci', conclusion: 'failure', steps: [{ name: 'Gate', conclusion: 'failure' }] }] });
+    return inner(args);
+  };
+  const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+  assert.match(seen[0], /its check mac \(step Run cargo test\) failed after 3 attempts/); assert.doesNotMatch(seen[0], /ci \(/);
 });
 
 test('an old blocked pin pull request whose rerun died before any step ran is closed so a fresh one opens', async () => {
@@ -287,7 +301,7 @@ test('an old blocked pin pull request whose rerun died before any step ran is cl
   let r = await run('Set up job');
   assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /died before any step/);
   r = await run('Run tests');
-  assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /BLOCKED/);
+  assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.ok(r.f.calls.some(a => a[1] === 'rerun')); assert.equal(r.seen.length, 0);
 });
 
 test('an old blocked pin pull request on which no check ever ran is closed so a fresh one opens', async () => {
@@ -304,5 +318,93 @@ test('an old blocked pin pull request on which no check ever ran is closed so a 
   let r = await run([]);
   assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /no check ever ran/);
   r = await run([{ id: 56, conclusion: 'success', run_attempt: 1 }]);
+  assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /never reported/);
+  r = await run([{ id: 57, conclusion: 'cancelled', run_attempt: 1 }]);
+  assert.ok(r.f.calls.some(a => a[1] === 'rerun' && a[2] === '57')); assert.equal(r.seen.length, 0);
+  r = await run([{ id: 58, conclusion: null, status: 'in_progress', run_attempt: 1 }]);
   assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /BLOCKED/);
+});
+
+test('an old blocked pin pull request whose run stayed queued past the grace is closed so a fresh one opens', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 5 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => {
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+    if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 59, conclusion: null, status: 'queued', run_attempt: 1, created_at: new Date(Date.now() - 4 * 3_600_000).toISOString() }] });
+    return inner(args);
+  };
+  const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+  assert.ok(f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(seen[0], /never reported/);
+});
+
+test('a pin pull request whose check was cancelled on every attempt is closed so a fresh one opens', async () => {
+  const run = async job => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+      if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: 3 }] });
+      if (args[0] === 'api' && /\/actions\/runs\/55\/jobs/.test(args[1])) return JSON.stringify({ jobs: [job, { name: 'ci', conclusion: 'failure', steps: [{ name: 'Gate', conclusion: 'failure' }] }] });
+      return inner(args);
+    };
+    const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen };
+  };
+  let r = await run({ name: 'mac', conclusion: 'cancelled', steps: [{ name: 'Run cargo test', conclusion: 'cancelled' }] });
+  assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /mac was cancelled on every attempt/);
+  r = await run({ name: 'mac', conclusion: 'failure', steps: [{ name: 'Run cargo test', conclusion: 'failure' }] });
+  assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /its check mac \(step Run cargo test\) failed/);
+});
+
+test('a spent GitHub limit raises no pin alarm and ends the pass', async () => {
+  const db = { list: [], alarms() { return this.list; }, alarm(a) { this.list.push(a); }, clearAlarm() {} };
+  const kernel = { get: async () => ({ body: { login: 'o' } }), gh: async args => {
+    const p = args[1];
+    if (p === `repos/${SPILLPROOF}/releases/latest`) return JSON.stringify({ tag_name: 'v9.9.9' });
+    if (p.includes('/git/ref/tags/')) return JSON.stringify({ object: { type: 'commit', sha: NEW } });
+    return JSON.stringify([{ nameWithOwner: 'o/A' }, { nameWithOwner: 'o/B' }]);
+  } };
+  const asked = [];
+  const pin = async slug => { asked.push(slug); throw Object.assign(new Error('GitHub API rate limit low; retry after 5:29 AM'), { rateLimited: true }); };
+  await watchPins(db, { kernel, pin, log: () => {} });
+  assert.equal(db.alarms().length, 0);
+  assert.deepEqual(asked, ['o/A']);
+});
+
+test('a pass clears a pin alarm that only names a spent GitHub limit', async () => {
+  const cleared = [];
+  const db = { list: [{ key: 'spillproof-pin:o/a', text: 'o/A: its Spillproof step could not be moved: GitHub API rate limit low; retry after 5:29 AM' }, { key: 'spillproof-pin:o/b', text: 'o/B: its Spillproof step is behind v9.9.9' }], alarms() { return this.list; }, alarm() {}, clearAlarm(k) { cleared.push(k); } };
+  const kernel = { get: async () => ({ body: { login: 'o' } }), gh: async args => {
+    const p = args[1];
+    if (p === `repos/${SPILLPROOF}/releases/latest`) return JSON.stringify({ tag_name: 'v9.9.9' });
+    if (p.includes('/git/ref/tags/')) return JSON.stringify({ object: { type: 'commit', sha: NEW } });
+    return JSON.stringify([{ nameWithOwner: 'o/A' }]);
+  } };
+  await watchPins(db, { kernel, pin: async () => { throw Object.assign(new Error('GitHub API rate limit low; retry after 5:29 AM'), { rateLimited: true }); }, log: () => {} });
+  assert.deepEqual(cleared, ['spillproof-pin:o/a']);
+});
+
+test('a spent limit while reading the release still clears a pin alarm that only names the limit', async () => {
+  const cleared = [];
+  const db = { list: [{ key: 'spillproof-pin:o/a', text: 'o/A: its Spillproof step could not be moved: GitHub API rate limit low; retry after 5:29 AM' }], alarms() { return this.list; }, alarm() {}, clearAlarm(k) { cleared.push(k); } };
+  const kernel = { get: async () => ({ body: { login: 'o' } }), gh: async () => { throw Object.assign(new Error('GitHub API rate limit low; retry after 5:29 AM'), { rateLimited: true }); } };
+  await watchPins(db, { kernel, pin: async () => 'current', log: () => {} });
+  assert.deepEqual(cleared, ['spillproof-pin:o/a']);
+});
+
+test('an old pin pull request whose check failed on a branch behind the default branch is updated, not run again', async () => {
+  const run = async behind => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+      if (args[0] === 'api' && /\/compare\/main\.\.\.spillproof-v9\.9\.9/.test(args[1])) return JSON.stringify({ status: 'diverged', behind_by: behind });
+      if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: 1 }] });
+      return inner(args);
+    };
+    const seen = []; const state = await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen, state };
+  };
+  let r = await run(23);
+  assert.ok(r.f.calls.some(a => a[0] === 'pr' && a[1] === 'update-branch' && a[2] === '6'));
+  assert.ok(!r.f.calls.some(a => a[1] === 'rerun')); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
+  r = await run(0);
+  assert.ok(!r.f.calls.some(a => a[1] === 'update-branch')); assert.ok(r.f.calls.some(a => a[1] === 'rerun' && a[2] === '55'));
 });

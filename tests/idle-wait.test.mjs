@@ -187,8 +187,10 @@ test('slots check --idle-waits prints the waits over 2 minutes in the window, an
   recordIdleWaits(d2, { free: { local: 1 }, ready: [{ ticket: 'zz', places: ['local'], rule: 'line' }], now: Date.now() - 600_000 });
   recordIdleWaits(d2, { free: { local: 1 }, ready: [{ ticket: 'zz', places: ['local'], rule: 'line' }], now: Date.now() });
   d2.close();
-  assert.equal(run(), '2', 'the ticket zz and the run a, both beside the free slot for 10 minutes');
+  assert.equal(run(), '2', 'the plain check prints one number: the ticket zz and the run a, both beside the free slot for 10 minutes');
+  assert.match(run('--list'), /zz: free this machine: line[\s\S]*\n2$/, '--list prints each row, then each cause, then the count');
   assert.match(run('--why'), /zz: free this machine: line[\s\S]*\n2$/);
+  assert.match(run('--list'), /began \d{4}-.* \| counted \d{4}-.* \| restarted (yes|no) \|/);
 });
 
 test('an engine start clears a standing alarm without counting a recovery', () => {
@@ -394,4 +396,16 @@ test('each counted wait keeps its step, cause, slot states and length; one cause
   assert.equal(wr.run, run); assert.equal(wr.cause, 'run-waits-for-slot'); assert.equal(wr.step, 'build/make');
   assert.equal(idleWaitCauses(got).reduce((n, [, k]) => n + k, 0), 3);
   assert.match(idleWaitLines(got)[0], /cause .* \| step .* \| waited \d+s \| slots .*held/);
+});
+
+test('a wait that began before the engine started is marked restarted in its row', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const ready = [{ ticket: 'q', places: ['local'], rule: 'x', cause: 'not-picked', line: 'src/a.mjs' }];
+  recordIdleWaits(db, { free: { local: 1 }, ready });
+  c.t += 5 * MIN;
+  recordIdleWaits(db, { free: { local: 1 }, ready, bootAt: c.t - MIN });
+  const got = idleWaitLog(db);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].restarted, true);
+  assert.match(idleWaitLines(got)[0], /restarted yes/);
 });

@@ -41,6 +41,7 @@ import { backoff } from '../../src/until.mjs';
 export const API = 'https://backboard.railway.com/graphql/v2';
 const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
 const CHECK = { starting: 30_000, up: MINUTE }; // how often a cell's health is read
+const RESCUE_TRIES = 3; // reads of a cell's Pool Shark records before it is removed without them
 const LEAK_GRACE = 15 * 60_000; // Railway lists a removed instance for a while: no alarm for a cell until its stop is this old
 const STOPS = new Set(['stopping', 'leaked', 'dead']); // a cell told to stop that is not confirmed gone yet
 const PENDING = 'burst:railway:pending'; // { before, at, nextAt }: a start that asked for a copy and did not see it; the next sweeps look for it
@@ -233,11 +234,11 @@ export function railwayApi({ api = API, project, environment, service, token, fe
 // adapters.agent.secretVaults; reader: how a vault item is read (src/secrets.mjs opReader). paceMs: the least time between two ticks
 // that call Railway; the engine ticks about every two seconds, and one health read a cell each tick passed Railway's hourly limit
 // (src/engine.mjs sets it). A tick while Railway holds the calls (a 429) makes no call (cellTick), and the hold has one log line.
-export function railwayCells({ settings, finish = [], vaults = [], reader, fetch, run, wait, tries, now, paceMs = 0, log = () => {} }) {
+export function railwayCells({ settings, finish = [], vaults = [], reader, fetch, run, wait, tries, now, paceMs = 0, rescue = null, removed = null, log = () => {} }) {
   let held = null, last = -Infinity;
   const read = guardedReader([{ env: 'RAILWAY_TOKEN', ...settings.token }], vaults, reader);
   const token = async () => (held ??= await read(settings.token));
-  const api = railwayApi({ ...settings, token, fetch, run, wait, tries, now, log: t => log(mask(t)) });
+  const api = Object.assign(railwayApi({ ...settings, token, fetch, run, wait, tries, now, log: t => log(mask(t)) }), rescue && { rescue }, removed && { removed });
   const say = t => log(mask(t));
   const tick = async (db, burst) => {
     if (db.now() - last < paceMs) return;
@@ -282,7 +283,7 @@ function gated(db, api, say) {
       throw Object.assign(e, { held: true });
     }
   };
-  return { template: api.template, head: api.head, changed: api.changed, takes: api.takes, start: g(api.start), health: g(api.health), stop: g(api.stop), list: g(api.list) };
+  return { template: api.template, head: api.head, changed: api.changed, takes: api.takes, start: g(api.start), health: g(api.health), stop: g(api.stop), list: g(api.list), rescue: api.rescue, removed: api.removed };
 }
 
 // The cell is told to stop: the next sweep asks Railway to remove it. A cell already told keeps its wait.
@@ -299,11 +300,22 @@ async function sweep(db, api, say, all = false) {
     say(`burst cell record ${c.id} named the template service: dropped, the service is kept`);
     out.set(c.id, true);
   }
-  const due = burstCells(db).filter(c => STOPS.has(c.state) && (all || ((c.nextAt ?? 0) <= now && !cellSaving(db, c.id))));
+  let due = burstCells(db).filter(c => STOPS.has(c.state) && (all || ((c.nextAt ?? 0) <= now && !cellSaving(db, c.id))));
   const lost = db.kvJson(PENDING);
   const look = lost && (lost.nextAt ?? 0) <= now;
   if (!due.length && !look) return out;
   const asked = new Set();
+  // The cell's Pool Shark job records are fetched first, once for each cell. A fault is logged by the rescue and never keeps the cell.
+  // A cell is marked fetched only when its records reached the receiver; a failed fetch is tried again a minute later, up to RESCUE_TRIES,
+  // and the cell stays until then.
+  const waits = new Set();
+  for (const c of [...due]) if (!c.rescued) {
+    const r = await Promise.resolve(api.rescue?.(c)).catch(() => null), n = (c.rescueTries ?? 0) + 1, ok = all || !api.rescue || r?.sent === true || n >= RESCUE_TRIES; // the owner's stop by hand never waits
+    save(db, { ...c, rescueTries: n, rescued: ok, ...(!ok && { nextAt: now + MINUTE }) });
+    if (!ok) waits.add(c.id);
+  }
+  due = due.filter(c => !waits.has(c.id)).map(c => db.kvJson(`${CELL}${c.id}`) ?? c); // the saved records, with the fetch marked
+  if (!due.length && !look) return out;
   for (const c of due) { try { await api.stop(c.id); asked.add(c.id); } catch (e) { if (e.held) throw e; say(`burst cell ${c.id} stop: ${e.message}`); } }
   let ids = null;
   try { ids = await api.list(); } catch (e) { if (e.held) throw e; say(`burst cells not read after their stop: ${e.message}`); }
@@ -314,6 +326,7 @@ async function sweep(db, api, say, all = false) {
       db.kvDelete(`${CELLSAVE}${c.id}`);
       if (db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.clearAlarm(`${LEAK}${c.id}`, { counted: false }); // Railway's own lag ended: the engine's retries worked, so no recovery for the repeat rule
       say(`burst cell ${c.id} stopped (${c.why})`);
+      await Promise.resolve(api.removed?.(c, now)).catch(() => {}); // the removal is recorded beside the job records; a fault holds nothing
       out.set(c.id, true);
       continue;
     }

@@ -127,7 +127,7 @@ export function opReader({ env = process.env, run, timeout = 30_000, by = 'engin
       while (next < kept.length) {
         const n = next++, i = kept[n];
         const item = await json(['item', 'get', i.id, '--vault', vault, '--format', 'json', '--reveal'], i.title);
-        out[n] = { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [] };
+        out[n] = { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [], ...(item?.version != null && { version: item.version }) };
       }
     }));
     return out;
@@ -144,14 +144,18 @@ const CONNECT_WAIT = 60_000;
 export const connectFaults = c => (c === undefined ? [] : !c || typeof c !== 'object' || typeof c.host !== 'string' || !/^https?:\/\//.test(c.host) || typeof c.tokenFile !== 'string' || !c.tokenFile.trim()
   ? ['adapters.agent.connect must be { "host": "http://...", "tokenFile": "<path>" }'] : []);
 export function connectReader({ connect, readFile = p => readFileSync(p, 'utf8'), fetchImpl = fetch, by = 'engine', now = Date.now, timeoutMs = 10_000 } = {}) {
+  // One hold for every read: a read inside the wait is refused at once, with no call and no new alarm, so one outage raises one alarm.
+  let hold = null;
   const fail = why => {
     const until = now() + CONNECT_WAIT;
+    hold = { until, why };
     const text = `1Password Connect could not be read (${why}); the engine does not read 1Password directly, so steps that need an item wait and try again at ${clock(until)}`;
     connectAlarm?.({ key: 'op-connect', text });
     return Object.assign(new Error(`1Password Connect read refused: ${why}`), { retryAt: until, connect: true });
   };
   // One read: the token from its file, then fn(api). The message is masked and never holds the token.
   const withApi = async (item, fn) => {
+    if (hold && now() < hold.until) throw Object.assign(new Error(`1Password Connect read refused: ${hold.why}`), { retryAt: hold.until, connect: true });
     let token;
     try { token = readFile(connect.tokenFile).trim(); } catch { throw fail('its token file cannot be read'); }
     if (!token) throw fail('its token file is empty');
@@ -171,7 +175,7 @@ export function connectReader({ connect, readFile = p => readFileSync(p, 'utf8')
     const at = await api.items(vault), list = await api.call(at);
     if (!Array.isArray(list)) throw new Error(`no list for the vault ${vault}`);
     const kept = list.filter(i => typeof i?.id === 'string' && typeof i?.title === 'string' && want(i.title));
-    return Promise.all(kept.map(async i => { const item = await api.call(`${at}/${encodeURIComponent(i.id)}`); return { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [] }; }));
+    return Promise.all(kept.map(async i => { const item = await api.call(`${at}/${encodeURIComponent(i.id)}`); return { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [], ...(item?.version != null && { version: item.version }) }; }));
   });
   return reader;
 }

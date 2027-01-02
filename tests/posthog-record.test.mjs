@@ -3,9 +3,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { auditPosthog } from '../src/end-checks.mjs';
-import { givenText, keepPosthog, recordsAll, auditReads, rootTickets, stayedGone, FIRST_FROM, LATE, NO_READ } from '../src/posthog-record.mjs';
+import { givenText, keepPosthog, reportsNow, recordsAll, auditReads, rootTickets, stayedGone, FIRST_FROM, LATE, NO_READ } from '../src/posthog-record.mjs';
+import { COUNTED_REPOS as COUNTED_FOR_OWNER } from '../src/posthog-record.mjs';
+const O = COUNTED_FOR_OWNER[0].split('/')[0]; // the owner's name on GitHub
 
-const ENGINE = 'oficiallyAkshay/outcome-factory', MAC = 'oficiallyAkshay/outcome-factory-mac';
+const ENGINE = (O + '/outcome-factory'), MAC = COUNTED_FOR_OWNER[1];
 const day = n => new Date(Date.UTC(2026, 11, 23 + n, 16, 46)).toISOString();
 const rec = (repo, a, b, more = {}) => ({ repo, from: day(a), to: day(b), complete: true, reports: 3, installs: 2, bad: 0, tickets: [], fixes: [], ...more });
 let n = 0;
@@ -115,4 +117,15 @@ test('--stayed-gone counts a fix once, is 0 after a returned fault and ignores a
   keep(ENGINE, 4, 5, { fixes: [f('F-6', 0, 0)], complete: false, gap: 'a query failed' });
   assert.equal(stayedGone(db), 2, 'a partial record and a fix nobody ran add no case');
   assert.equal(recordsAll(db).length, 5);
+});
+
+test('a first audit of a listed repository that gives no posthog object still leaves a record, so the count no longer reads "no record yet"', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'F-1', source: 's', job: 'build', intent: 'open', title: 'Audit' });
+  assert.equal(reportsNow(db, Date.parse(day(5))), 2, 'both listed repositories lack a record');
+  for (const [i, repo] of [ENGINE, MAC].entries()) {
+    const kept = keepPosthog(db, { ticket: 'F-1', run: `F-1#${i}`, repo, posthog: undefined, now: day(5) });
+    assert.equal(kept.gap, NO_READ);
+  }
+  assert.equal(reportsNow(db, Date.parse(day(5))), 0);
 });

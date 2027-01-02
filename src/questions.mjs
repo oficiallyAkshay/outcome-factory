@@ -17,7 +17,7 @@ import { pageUrl, pageName } from './pages.mjs';
 import { holdsOf } from './holds.mjs';
 import { streamOf } from './lanes.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
-import { placeOf } from './command-place.mjs';
+import { placeOf, commandFaults, READY_COMMANDS } from './command-place.mjs';
 import { reEscape } from './text.mjs';
 import { sizeFields } from './image-size.mjs';
 
@@ -85,8 +85,10 @@ export function readingFaults({ text = '', body = '' } = {}) {
     longest > SENTENCE_WORDS && `a body sentence has ${longest} words, more than ${SENTENCE_WORDS}`,
     HASH.test(`${text}\n${b}`) && 'the title or body shows a hash or fingerprint: name the thing in words and keep the hash in the evidence'].filter(Boolean);
 }
+// The faults of a question that send it back once: its body and its commands.
+export const askFaults = q => [...readingFaults(q), ...commandFaults(commandsOf(q))];
 export const PLAIN_ASK = 'Write it for someone who has not read the work: simple, direct, factual. One fact to a line: what happened, then what each answer changes.';
-export const ASK_TITLE = faults => `Your question was refused: ${faults.join('; ')}. Give "result" as one short, whole question of at most ${TITLE_CHARS} characters (the title), and "body" as at most ${BODY_LINES} short lines and ${BODY_WORDS} words. ${PLAIN_ASK} Send the whole RESULT line again.`;
+export const ASK_TITLE = faults => `Your question was refused: ${faults.join('; ')}. Give "result" as one short, whole question of at most ${TITLE_CHARS} characters (the title), and "body" as at most ${BODY_LINES} short lines and ${BODY_WORDS} words. ${PLAIN_ASK} ${READY_COMMANDS} Send the whole RESULT line again.`;
 // An engine question: its whole words when they fit as a title, else the short ask as the title and the whole words in the body.
 export function titleBody(whole, short, body = '') {
   const detail = String(body ?? '').trim();
@@ -445,7 +447,7 @@ export async function readLookWords(db, id, complete) {
   if (words) await readWords(db, id, readKey(id, a.round), { question: q.text, picked: takeLabels(q, a.body?.choice ?? '').found, words }, complete);
 }
 // What the owner wrote to the engine on this ticket. A tracker comment instructs nothing (it is stored unread), so it is not one.
-export const wroteOn = (db, id) => db.entries(id).filter(e => e.key?.startsWith(`n:${id}:`) && (e.kind === 'instruction' || (e.kind === 'note' && e.body?.read)));
+export const wroteOn = (db, id) => db.saidEntries(id).filter(e => e.key?.startsWith(`n:${id}:`) && (e.kind === 'instruction' || (e.kind === 'note' && e.body?.read)));
 // ---- A review's pick is asked once ----------------------------------------------------------------
 // One review for his look is several tickets: its highest ticket with the role owner-review, and everything under it.
 function reviewOf(db, ticket) {

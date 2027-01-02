@@ -1,0 +1,1 @@
+The reader thread of the front process sends a kept sum at once for up to 1 s after a change, while it works out a newer one, so a window read at 4 or more jobs no longer waits for a whole sum and falls back to the engine.

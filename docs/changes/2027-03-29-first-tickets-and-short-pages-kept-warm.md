@@ -1,0 +1,1 @@
+The front keeps the 24 newest tickets of the list warm from its start, and the later pages of the short closed list ready as it does for the page of 500, so the window's first read of one ticket or of such a page is a copy in memory and a board pass that holds the reader threads never delays it.

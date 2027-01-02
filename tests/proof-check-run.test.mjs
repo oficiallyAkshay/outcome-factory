@@ -230,12 +230,11 @@ const FREE_DISK = (command, more = {}) => typedProof({ target: { comparison: '>=
   source: { type: 'command', command, read: 'the free disk percent', select: 'number' }, readOn: 'engine Mac', ...more });
 
 test('a due command proof with a number target is run and read by code: no model session, and its line is decided', async () => {
-  const w = world({ answer: () => { throw new Error('no model read'); }, proofs: [FREE_DISK("printf '42%%\\n'"), FREE_DISK('printf 3')] });
+  const w = world({ answer: a => (a.step.id === 'why' ? { why: [{ line: 2, pick: 'not-yet', reason: 'a large download fills it', wait: { for: 'the download to end', minutes: 60 } }] } : { checkIns: [] }), proofs: [FREE_DISK("printf '42%%\\n'"), FREE_DISK('printf 3')] });
   await w.pass();
   w.clock.now = T0 + 5 * MIN;
   await w.pass();
-  assert.equal(checks(w.db).length, 0, 'no proof check run: code reads both at once, with no slot');
-  assert.deepEqual(w.calls, [], 'no model session read the proofs');
+  assert.deepEqual(w.calls.filter(a => a.step.id === 'read').map(a => a.outputs.due.proofs), [[]], 'no model session read a proof: the one read step names only what the lines wait on');
   assert.equal(w.db.checkIns('G', 1)[0].value, 42, 'the number the command printed, with its percent sign');
   assert.equal(w.db.checkIns('G', 2)[0].value, 3);
   assert.equal(w.db.lines('G')[0].state, 'met', '42 percent free meets "at least 10 percent": the line is met');
@@ -261,23 +260,23 @@ test('the model reads only judged text: a typed source code cannot read is store
   assert.equal(w.db.checkIns('G', 5)[0].value, 1);
 });
 
-test('a live limit that breaks after it held: code reads it, and a model runs only for the why step', async () => {
+test('a live limit that breaks after it held: code reads it, and a model runs only for the waits and the why step', async () => {
   const held = FREE_DISK('cat "$FREE_FILE"', { window: { count: 1, unit: 'days', reason: 'free disk must keep holding' } });
   process.env.FREE_FILE = fileURLToPath(new URL('./fixtures/free-disk.txt', import.meta.url));
   const { writeFileSync, rmSync } = await import('node:fs');
   writeFileSync(process.env.FREE_FILE, '40\n');
   try {
-    const w = world({ answer: a => (a.step.id === 'why' ? { why: [{ line: 1, pick: 'not-yet', reason: 'a large download fills it' }] } : { checkIns: [] }), proofs: [held] });
+    const w = world({ answer: a => (a.step.id === 'why' ? { why: [{ line: 1, pick: 'not-yet', reason: 'a large download fills it', wait: { for: 'the download to end', minutes: 60 } }] } : { checkIns: [] }), proofs: [held] });
     await w.pass();
     w.clock.now = T0 + 5 * MIN;
     await w.pass();
-    assert.deepEqual(w.calls, [], 'the first read is code only');
+    assert.deepEqual(w.calls.map(a => [a.step.id, a.outputs.due.proofs.length]), [['read', 0]], 'the first read is code only: the model is asked only what the line waits on');
     writeFileSync(process.env.FREE_FILE, '6\n');
     w.clock.now = T0 + 10 * MIN;
     await w.pass();
     assert.deepEqual(w.db.checkIns('G', 1).map(c => c.value), [40, 6], 'read every 5 minutes by code');
-    assert.deepEqual(w.calls.map(a => a.step.id), ['why'], 'the only model session is the why step');
-    assert.deepEqual(w.calls[0].outputs.count.red.map(r => r.line), [1]);
+    assert.deepEqual(w.calls.map(a => a.step.id), ['read', 'why'], 'the model is asked for the waits once, then for the why step');
+    assert.deepEqual(w.calls[1].outputs.count.red.map(r => r.line), [1]);
   } finally { rmSync(process.env.FREE_FILE, { force: true }); delete process.env.FREE_FILE; }
 });
 

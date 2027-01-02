@@ -31,9 +31,11 @@ import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
 import { liveDue, liveRead } from './live-check.mjs';
 import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
+import { readLineWork } from './line-proof.mjs';
 import { fileUnreadFix, clearUnread, stayReason, BOARD_CAUSE, MACHINE_CODES } from './proof-unread.mjs';
 import { clock } from './time.mjs';
 import { settlePresses, runPress } from './check-presses.mjs';
+import { keepWaits, askWaits, saveModel } from './waiting.mjs';
 
 export const PROOF_JOB = 'proof-check';
 export const PROOF_INDEX = 'index/proof-check.md';
@@ -55,7 +57,7 @@ const pending = (db, outcome) => dueProofs(db).find(d => d.outcome === outcome) 
 // `started`, src/proof-schedule.mjs nextCheckOf): the same run keeps its time.
 export function checkStarted(db, outcome, run, { quiet = false } = {}) {
   const d = pending(db, outcome);
-  if (d) db.kvJson(PENDING + outcome, { at: d.at, lines: d.lines, run, started: d.run === run && d.started ? d.started : db.now(), ...(d.live ? { live: d.live } : {}), ...(d.extra ? { extra: d.extra } : {}), ...(d.wake ? { wake: d.wake } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}), ...(d.asked ? { asked: d.asked } : {}), ...(d.carry ? { carry: d.carry } : {}) });
+  if (d) db.kvJson(PENDING + outcome, { at: d.at, lines: d.lines, run, started: d.run === run && d.started ? d.started : db.now(), ...(d.live ? { live: d.live } : {}), ...(d.extra ? { extra: d.extra } : {}), ...(d.wake ? { wake: d.wake } : {}), ...(d.named ? { named: d.named } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}), ...(d.asked ? { asked: d.asked } : {}), ...(d.carry ? { carry: d.carry } : {}) });
 }
 
 // A paused work stream: each due proof gets the check-in "skipped: stream paused", and the check ends. Nothing starts.
@@ -68,6 +70,7 @@ export function skipCheck(db, d, why = PAUSED) {
     }
     checkEnded(db, d.outcome);
   });
+  keepWaits(db, d.outcome);
 }
 
 // The lines an open owner question on the outcome is about (its `watch` list): their proofs wait for his answer.
@@ -123,8 +126,12 @@ export async function codeRead(p, { run, sync, ctx }) {
 
 // The due step: proofsDue, then each typed proof is read here by code (byCode). Each is moved from `proofs` (what the read step gets)
 // to `coded` with its check-in: a value, or an unread one with the reason. Only judged-text stays for the read step.
-export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx, codeOnly = false } = {}) {
-  const due = proofsDue(db, ticket), coded = [], rest = [], skipped = [], prints = {}, manual = pending(db, ticket.id)?.manual === true;
+export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx, codeOnly = false, repoInfo } = {}) {
+  // The board reader of a line's own proof (src/line-proof.mjs) reads this store; a reader the caller gives wins.
+  ctx = { boardQuery: q => readLineWork(db, q), ...ctx };
+  const due = proofsDue(db, ticket), coded = [], rest = [], skipped = [], prints = {}, d0 = pending(db, ticket.id), manual = d0?.manual === true;
+  // A read after a merge under the line or for a named time is always made: an unchanged fingerprint must not skip it.
+  const owed = n => !!(d0?.wake?.includes(n) || d0?.named?.includes(n));
   const lines = db.lines(ticket.id);
   for (const p of due.proofs) {
     if (!byCode(p)) {
@@ -132,7 +139,7 @@ export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx, code
       // A judged proof is read by an agent only when the fingerprint of its evidence changed (src/proof-print.mjs); a skipped read stores nothing.
       const l = lines.find(x => x.line === p.line), print = await fingerprint(p.source, { ...context(run, ctx), onEngine: p.readOn === ENGINE_MACHINE });
       if (print) prints[p.line] = print;
-      const d = !manual && l ? decideRead(db, ticket.id, l, print) : { read: true };
+      const d = !manual && l && !owed(p.line) ? decideRead(db, ticket.id, l, print) : { read: true };
       if (!d.read) {
         // A proof read at most once a day says so on its line, with the next read (it is the line's last look, not a check-in).
         if (d.next) noteLook(db, ticket.id, l, { at: db.now(), result: `not read now: ${d.why}; the next read is ${clock(d.next, { day: true, now: db.now() })}`, refusals: [], next: d.next });
@@ -145,7 +152,9 @@ export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx, code
     if (stays) c.reason = `the line stays without a selector (${stays}); it waits for the conversion`;
     coded.push({ ...p, checkIn: { ...c, made: db.now() } });
   }
-  return { ...due, proofs: rest, coded, skipped, prints, stronger: rest.some(p => p.source?.type === 'judged-text') };
+  // The agent that reads the rest is also asked what the lines wait on, when that is due (src/waiting.mjs askWaits); a manual check and a live one are not.
+  const waits = manual || due.live ? null : askWaits(db, ticket, { repoInfo });
+  return { ...due, proofs: rest, coded, skipped, prints, stronger: rest.some(p => p.source?.type === 'judged-text'), ...(waits ? { waits } : {}) };
 }
 
 const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
@@ -155,7 +164,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id, coded = due.coded ?? [];
   // A check the owner asked for (checkNow) stores manual check-ins: shown, never counted, no line closes and nothing is filed. Each is
   // made when it was read, never at the time of the evidence it read, so the fresh reading is its line's newest check-in.
-  const { quiet, extra = [], wake = [], manual = false, live = null, asked: askedBy = null, carry = [] } = pending(db, id) ?? {};
+  const { quiet, extra = [], wake = [], named = [], manual = false, live = null, asked: askedBy = null, carry = [] } = pending(db, id) ?? {};
   let got, refused = null;
   try { got = due.proofs.length ? readCheckIns(outputs.read, due.proofs, now) : new Map(); }
   catch (e) {
@@ -180,7 +189,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       if (old) older.add(n);
       // A line locked while the run read (src/proof-typed.mjs locksReads: a judged-text proof on a clock faster than a day, and a build
       // ticket filed under its line) takes no check-in. Every other proof takes its check-in whatever tickets are open.
-      if (lockOn(db, id, l).locked) { if (manual) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]); }
+      if (lockOn(db, id, l).locked && l.state !== 'met') { if (manual) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]); }
       else db.addCheckIns(id, n, [{ ...checkIn, began, source: asked, ...(old ? { made: Math.min(checkIn.made, restartOf(l)) } : {}), ...(manual ? { manual, made: now } : {}), ...(askedBy === 'owner' ? { by: 'owner' } : {}) }]);
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
@@ -191,14 +200,16 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   if (!manual) {
     // A typed proof code could not read twice for one cause files one fix naming the cause and the machine; a command that read
     // clears the causes of the machine and its checkouts for every line held by them (src/proof-unread.mjs).
+    let machineRead = false; // one walk of the proof lines for the whole read, not one for each line and each code
     for (const p of coded) {
       const l = lines.find(x => x.line === p.line);
       // An unread source files no fix while a build ticket is open: the source may not exist yet. Nor does a wake read that found the
       // data not landed yet (notLanded): right after a pull request merged, its field was absent, and that read alone must file nothing.
-      if (!l?.proof || older.has(p.line) || lockOn(db, id, l).open || p.checkIn.notLanded) continue;
-      if (p.checkIn.unread !== true) { if (p.source.type === 'command') for (const code of MACHINE_CODES) clearUnread(db, code); continue; }
+      if (!l?.proof || l.state === 'met' || older.has(p.line) || lockOn(db, id, l).open || p.checkIn.notLanded) continue;
+      if (p.checkIn.unread !== true) { if (p.source.type === 'command') machineRead = true; continue; }
       await fileUnreadFix(db, adapters, id, l, run, p.readOn ?? l.proof.readOn, rules.filing?.alarms);
     }
+    if (machineRead) clearUnread(db, MACHINE_CODES);
   }
   if (!manual) {
     met.push(...closeMet(db, id, run, { lines: [...got.keys()], saw: n => got.get(n)?.saw }));
@@ -207,8 +218,12 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   }
   checkEnded(db, id);
   settlePresses(db, id);
+  // What the outcome's lines wait on is written on every check: the agent's answer when this run asked for it, then code's rows (src/waiting.mjs).
+  if (run && due.waits) saveModel(db, ticket, outputs.read, due.waits, { repoInfo: rules.repoInfo });
+  keepWaits(db, id, { repoInfo: rules.repoInfo });
   // An extra reading files nothing, but a wake read does: it is the read the merge asked for, so a real red after a merge reaches why.
-  return { checked: [...got.keys()], met, ...(rules.repos?.length ? { repos: rules.repos } : {}), red: quiet || manual ? [] : [...carry, ...redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && (!extra.includes(n) || wake.includes(n)))))] };
+  // So does a read for a named time (src/proof-schedule.mjs namedDue): a not-yet wake or an until date that passed.
+  return { checked: [...got.keys()], met, ...(rules.repos?.length ? { repos: rules.repos } : {}), red: quiet || manual ? [] : [...carry, ...redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && (!extra.includes(n) || wake.includes(n) || named.includes(n)))))] };
 }
 
 // A manual check whose run ended with no reading for a line (the run failed or was cancelled): each such line gets one unread manual
@@ -334,9 +349,10 @@ async function readCoded(db, d, ticket, { sync, adapters, rules, quiet, ctx }) {
   const coded = all.filter(n => byCode({ source: lines.find(l => l.line === n).proof.source })), rest = all.filter(n => !coded.includes(n));
   narrowCheck(db, d, coded, { ...(quiet ? { quiet } : {}) });
   try {
-    const due = await readDue(db, ticket, { sync, ctx: ctx ?? readContext(adapters), codeOnly: true });
+    const due = await readDue(db, ticket, { sync, ctx: ctx ?? readContext(adapters), codeOnly: true, repoInfo: rules.repoInfo });
     const got = await countProofs(db, null, ticket, { due: { ...due, proofs: [] } }, adapters, rules);
-    if (rest.length || got.red.length) narrowCheck(db, d, rest, { ...(got.red.length ? { carry: got.red } : {}) });
+    // The rest stays pending for a run; so does a check whose waits the agent is asked for (no proof is left to read then).
+    if (rest.length || got.red.length || due.waits) narrowCheck(db, d, rest, { ...(got.red.length ? { carry: got.red } : {}) });
   } catch (e) {
     checkFailed(db, d);
     throw e;

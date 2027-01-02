@@ -23,7 +23,8 @@ const TPL = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
 const RUNBOOK = JSON.parse(readFileSync(join(TPL, 'runbooks', 'design.json'), 'utf8'));
 const TODAY = [{ screen: 'front', page: 'today/front/index.html', picture: 'a.png' }];
 const brief = (path, more = {}) => ({ status: 'done', result: 'ok', design: { path, screens: [{ id: 'front', name: 'Front', what: 'the numbers' }],
-  brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1500 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet' }], ...more } });
+  brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1500 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet' }],
+  area: { product: [{ id: 'front', name: 'Front' }], changes: [{ screen: 'front', parts: [] }], affects: [], requirements: ['The numbers show'] }, ...more } });
 const FINDING = { key: 'header-cut', title: 'The header is cut', problem: 'The header is cut off on a phone.', detail: 'Seen at 390.', screen: 'Front', state: 'loaded', width: '390', right: 'The whole header shows.',
   images: [{ label: 'Before', image: 'a.png', shows: 'screen' }, { label: 'After', image: 'b.png', shows: 'screen' }], rank: 1, needsOwner: false };
 const AUDIT = { status: 'done', result: 'audited', skill: 'the design skill', parts: [{ part: 'Front', ran: 'opened it' }], findings: [FINDING], dropped: [] };
@@ -92,6 +93,25 @@ test('an audit with `Owner review: no` that filed its fixes ends done, with no q
   assert.equal(db.entries(fix.id, 'attachment').length, 2);
 });
 
+test('the brief of an audit under a schedule owes no audit result, whatever parts it names, and its audit step still does', async () => {
+  const parts = [{ part: 'Front', notRun: 'the brief runs no part', lacks: 'a signed-in browser' }];
+  const { db, go, ran, heard } = setup({ brief: [{ ...brief('audit'), parts }], audit: [{ ...AUDIT, parts }, AUDIT] });
+  db.upsertTicket({ id: 'S', source: 's', title: 'Parent: The site is audited on a schedule', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'D', source: 's', title: 'Design audit of the home page', parent: 'S', job: 'design', intent: 'open' });
+  await go();
+  assert.equal(ran.filter(x => x === 'brief').length, 1, 'the brief is not sent back or failed');
+  assert.ok(ran.includes('audit'));
+  assert.ok(heard.some(h => /These parts need a machine this one lacks: Front/.test(h)), 'the audit step is held to its parts');
+});
+
+test('an audit that ends done with an open part of its own goes back once to finish it', async () => {
+  const short = { ...AUDIT, leftOut: [{ part: 'the contrast and focus sweep', state: 'own', repo: 'r' }] };
+  const { go, ran, heard } = setup({ brief: [brief('audit')], audit: [short, AUDIT] });
+  await go();
+  assert.deepEqual(ran, ['brief', 'audit', 'audit']);
+  assert.match(heard.at(-1), /the contrast and focus sweep.*Finish them now/s);
+});
+
 test('the nearest `Owner review:` line decides, and none means yes', () => {
   const db = { ticket: id => ({ O: { id: 'O', body: 'Owner review: no' } })[id] };
   assert.equal(designReview(db, { body: '' }), 'yes');
@@ -110,7 +130,7 @@ test('an audit finding with no screen, state, width, right or picture goes back 
 test("a change brief without today's page and picture goes back to the brief step before anything is drawn", async () => {
   const { go, ran, heard } = setup({ brief: [brief('change'), brief('change', { today: [{ screen: 'front', picture: 'a.png' }] }), brief('change', { today: TODAY })], draw: [{ status: 'done', result: 'ok', design: { direction: 'quiet', pictures: ['b.png'] } }] });
   await go();
-  assert.deepEqual(ran.slice(0, 3), ['brief', 'brief', 'draw'], 'sent back once, then the gate at the ask step holds it');
+  assert.deepEqual(ran.slice(0, 3), ['brief', 'brief', 'draw'], 'sent back once, then the screen is drawn as new: the run does not stop');
   assert.ok(heard.some(h => /saves each screen to change as it runs today\. Missing: front/.test(h)));
   assert.match(briefFaults({ brief: brief('change') })[0], /design\.today/);
   assert.deepEqual(briefFaults({ brief: brief('change') }, { page: true }), [], 'a page change in a build has no path');
@@ -160,6 +180,7 @@ test("the helpers of a change copy today's saved page and invent no style", () =
 });
 
 test('the review of a change faults a drawing that is not the real screen', () => {
+  for (const f of ['design-review.md', 'design-final.md']) assert.match(readFileSync(join(TPL, 'index', f), 'utf8'), /a fault that today's saved page has too, in a part the brief does not change, is `minor`/);
   assert.match(readFileSync(join(TPL, 'index', 'design-review.md'), 'utf8'), /not visibly the real screen with the change on it is a blocking fault/);
 });
 

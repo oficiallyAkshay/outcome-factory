@@ -1,0 +1,1 @@
+A failure hold of a step now ends once its cause is gone: the owner answered a question of the ticket, a blocker filed after the hold is done, or the engine itself stopped the step after it started again. A new version also starts a stored hold whose cause is gone. A restart with none of these keeps the hold.

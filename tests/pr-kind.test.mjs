@@ -8,55 +8,28 @@ import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { LAND } from '../src/landing.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
-import { kindOf } from '../scripts/pr-kind.mjs';
-import { nextVersion, mergedKinds } from '../scripts/next-version.mjs';
+import { mergedPulls } from '../scripts/release-tags.mjs';
+const mergedBodies = (...a) => mergedPulls(...a).map(p => p.body);
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
-test('next-version gives 0.4.0 after v0.3.54 when a merged pull request is a feature, and 0.3.55 when all are fixes', () => {
-  const tags = ['v0.3.9', 'v0.3.54', 'v0.3.53', 'app', 'page-20261209030721'];
-  assert.equal(nextVersion(tags, ['fix', 'feature', 'fix']), '0.4.0');
-  assert.equal(nextVersion(tags, ['fix', 'fix']), '0.3.55');
-  assert.equal(nextVersion(tags, []), '0.3.55', 'a release with no pull request read is a patch');
-  assert.equal(nextVersion(['app'], ['feature'], '0.3.0'), '0.3.0', 'the first release takes the given version');
-});
-
-test('the kind is one line of the description; none, both, or a word inside a sentence is no kind', () => {
-  assert.equal(kindOf('Closes T-1\n\nKind: feature'), 'feature');
-  assert.equal(kindOf('kind:  Fix \r\nmore'), 'fix');
-  assert.equal(kindOf('Kind: feature\nKind: fix'), null, 'the template unedited names both');
-  assert.equal(kindOf('This kind: fix of things'), null);
-  assert.equal(kindOf(null), null);
-  assert.equal(kindOf(read('.github/pull_request_template.md')), null, 'the template is a choice, not a kind');
-});
-
-test('a pull request with no kind fails the gate check script, one with a kind passes', () => {
-  const run = body => { try { return { code: 0, out: execFileSync('node', ['scripts/pr-kind.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PR_BODY: body }, encoding: 'utf8', stdio: 'pipe' }) }; } catch (e) { return { code: e.status, out: String(e.stderr) }; } };
-  const none = run('Closes T-1');
-  assert.equal(none.code, 1);
-  assert.match(none.out, /names no kind/);
-  assert.deepEqual(run('Kind: fix'), { code: 0, out: 'kind: fix\n' });
-});
-
-test('gate.yml runs the kind check on each pull request, again on an edited description, and the gate job needs it', () => {
+test('gate.yml checks the kind on each pull request with the pinned Shipsheet step, again on an edited description, and the gate job needs it', () => {
   const gate = read('.github/workflows/gate.yml');
   assert.match(gate, /types: \[opened, synchronize, reopened, edited\]/);
-  assert.match(gate, /ref: '\$\{\{ github\.event\.pull_request\.base\.sha \}\}'/, 'the check comes from the base, never from the pull request it judges');
-  assert.match(gate, /then node scripts\/pr-kind\.mjs;[^\n]*\n\s+working-directory: base\n\s+env:\n\s+PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}/);
-  assert.match(gate, /needs: \[scope, test, test-mac, pack\]/);
+  assert.match(gate, /change:\n\s+if: github\.event_name == 'pull_request'/);
+  assert.match(gate, /uses: outcome-factory\/shipsheet@[0-9a-f]{40}\n\s+with:\n\s+mode: check/, 'the step is pinned to a full commit');
+  assert.match(gate, /needs: \[scope, test, test-mac, pack, change\]/);
 });
 
 test('the release sets the version from merged kinds, the app repository too, and asks no one to raise package.json', () => {
   const wf = read('.github/workflows/release.yml');
-  assert.match(wf, /next-version\.mjs --repo "\$GITHUB_REPOSITORY" "\$\{tagv\[@\]\}"/);
   assert.doesNotMatch(wf, /APP_REPO|ALSO_TOKEN|APP_READ_TOKEN/, 'the app kinds come from refs here, with no app token');
-  assert.doesNotMatch(read('scripts/next-version.mjs'), /::warning::/, 'the release no longer warns that the app repository is not read');
   assert.match(wf, /pull-requests: read/);
-  for (const f of ['.github/workflows/release.yml', 'docs/guides/release.md', '.github/CONTRIBUTING.md', 'README.md', 'docs/changelog.md', 'scripts/next-version.mjs'])
+  for (const f of ['.github/workflows/release.yml', 'docs/guides/release.md', '.github/CONTRIBUTING.md', 'README.md', 'docs/changelog.md'])
     assert.doesNotMatch(read(f), /by hand (?:in|for)[^.\n]*package\.json|package\.json by hand|raise[sd]? package\.json/i, `${f} asks for a hand raise`);
 });
 
-test('merged kinds are read from the pull request list since the tag time, a pull request with no kind counting as a fix', () => {
+test('merged pull requests are read from the pull request list since the tag time', () => {
   const pages = [
     [...Array(98)].map((_, i) => ({ merged_at: null, updated_at: '2026-12-10T09:00:00Z', body: '' })).concat(
       { merged_at: '2026-12-10T08:00:00Z', updated_at: '2026-12-10T08:00:00Z', body: 'Kind: feature' },
@@ -65,7 +38,7 @@ test('merged kinds are read from the pull request list since the tag time, a pul
   ];
   const asked = [];
   const gh = args => { asked.push(args[1]); return JSON.stringify(pages[Number(/&page=(\d+)/.exec(args[1])[1]) - 1] ?? []); };
-  assert.deepEqual(mergedKinds('o/r', '2026-12-09T12:00:00Z', gh), ['feature', 'fix']);
+  assert.deepEqual(mergedBodies('o/r', '2026-12-09T12:00:00Z', gh), ['Kind: feature', 'no kind']);
   assert.equal(asked.length, 2, 'it stops at the page that reaches back past the tag');
   assert.match(asked[0], /^repos\/o\/r\/pulls\?state=closed&sort=updated&direction=desc&per_page=100&page=1$/);
 });

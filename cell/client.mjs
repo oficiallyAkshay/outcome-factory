@@ -31,7 +31,7 @@ const HOST_RE = /^(?:https:\/\/[a-z0-9-]+\.up\.railway\.app|http:\/\/127\.0\.0\.
 const TAILNET_RE = /^http:\/\/(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.[a-z0-9-]+\.ts\.net):\d{1,5}\/?$/;
 const ID_RE = /^[0-9a-f]{12}$/;
 const REQUEST_MS = 30_000, HOLD_S = 25, PACE_MS = 3000, LOST_PACE_MS = 2000, LOST_TRIES = 5;
-const EDGE_MS = 2 * 60_000, EDGE_PACE_MS = 5000, BUSY_TRIES = 3, GRACE_MS = 2 * 60_000, KEEP_MS = 3 * 86_400_000;
+const EDGE_MS = 2 * 60_000, EDGE_PACE_MS = 5000, BUSY_TRIES = 3, DRAIN_PACE_S = 30, DRAIN_WAIT_MS = 30 * 60_000, GRACE_MS = 2 * 60_000, KEEP_MS = 3 * 86_400_000;
 const CANCEL_WAIT_MS = 60_000; // the engine's wait for one answer when OF_WAIT_MS does not name it
 const LIST_HEADER = '# spillproof wordlist v2';
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // the receiver's limit (receiver/index.mjs)
@@ -41,7 +41,7 @@ const NEEDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault',
 // What a sheet may add (src/needs.mjs SHEET_EXTRA): whether it reaches the live engine, whether the desktop app is there, why it lacks a thing,
 // and the state of its configuration repositories.
 const EXTRA = ['engine', 'app', 'lacks', 'config'];
-const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host', '--needs': 'needs', '--helpers': 'helpers' };
+const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host', '--needs': 'needs', '--session': 'session', '--helpers': 'helpers' };
 
 // ---- A brief that names a push to another branch is refused (only commands are read, never prose or quoted text). ----
 const PUSH_RE = /\bgit\s+push\b/;
@@ -206,6 +206,13 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
     const fault = fanFault(fan);
     if (fault) return end(EXIT.USAGE, `--helpers: ${fault}`);
   }
+  // The session the job goes on in and its words there, beside the whole prompt. A receiver from before it ignores the field and runs the prompt.
+  let session = null;
+  if (o.session !== undefined) {
+    try { session = JSON.parse(readFileSync(o.session, 'utf8')); } catch { return end(EXIT.USAGE, '--session names a file that could not be read as JSON'); }
+    const elsewhere = otherBranchPush(String(session?.prompt ?? ''), o.branch);
+    if (elsewhere) return end(EXIT.USAGE, elsewhere);
+  }
   if (!token) return end(EXIT.NOT_TAKEN, 'the cell token is not set (CELL_TOKEN), so the job was not sent');
 
   const ask = service(o.host, token, fetch);
@@ -220,12 +227,12 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   }
   let id = randomBytes(6).toString('hex');
   const body = { protocol: 1, jobId: id, kind: o.kind, prompt, detach: true, repo: o.repo, ...(o.address && { address: o.address }), branch: o.branch, timeoutMin: minutes,
-    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.needs && { needs: o.needs }), ...(o.steps && { steps: true }), ...(fan && { fan }), ...(browserOf(env) && { browser: browserOf(env) }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
+    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.needs && { needs: o.needs }), ...(o.steps && { steps: true }), ...(session && { session }), ...(fan && { fan }), ...(browserOf(env) && { browser: browserOf(env) }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
   if (receiver) remember(env, id, o.host); // the id is ours: a stop during the send still finds the job
 
   const refused = `the job service rejected the job`;
   let taken = false, sentWords = false;
-  for (let busy = 0; ;) {
+  for (let busy = 0, drainSince = null; ;) {
     if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) return end(EXIT.USAGE, `the job is over ${MAX_BODY_BYTES} bytes, so it was not sent: shorten the prompt or the helpers`);
     const a = await ask('POST', '/run', { body });
     if (a.error) {
@@ -243,9 +250,16 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
       if (!list || sentWords) return end(EXIT.FAILED, `job failed: the job service wants the private hash list of this public repository, and ${list ? 'it did not take the one sent' : 'CELL_SPILLPROOF_LIST names no readable Spillproof hash list'}`);
       body.words = list; sentWords = true; continue;
     }
-    if (a.status === 429 || (a.status === 503 && a.json?.draining)) {
+    if (a.status === 503 && a.json?.draining) {
+      // A service that is stopping hands over, or frees a slot, within moments: ask again at least every 30 seconds, for as long as it
+      // lasts (the wait an older service names is the longest time limit of its jobs, and is never slept whole).
+      drainSince ??= now();
+      if (now() - drainSince < DRAIN_WAIT_MS) { await sleep(Math.max(1, Math.min(a.retryAfter >= 0 ? a.retryAfter : DRAIN_PACE_S, DRAIN_PACE_S)) * 1000); continue; }
+      return end(EXIT.NOT_TAKEN, 'the job service is restarting');
+    }
+    if (a.status === 429) {
       if (++busy <= BUSY_TRIES && a.retryAfter >= 0 && a.retryAfter <= minutes * 60) { await sleep(a.retryAfter * 1000); continue; }
-      return end(EXIT.NOT_TAKEN, a.status === 429 ? `the job service is at capacity${why}` : 'the job service is restarting');
+      return end(EXIT.NOT_TAKEN, `the job service is at capacity${why}`);
     }
     if ([400, 408, 413, 422].includes(a.status)) return end(EXIT.FAILED, `job failed: ${refused}${why}`);
     if (a.status === 401) return end(EXIT.NOT_TAKEN, 'the job service refused the token');
@@ -284,6 +298,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
       steps(j.steps);
       if (Array.isArray(j.browserLines) && j.browserLines.length) say(`browser-lines ${JSON.stringify(j.browserLines)}`);
       if (Array.isArray(j.helpers) && j.helpers.length) say(`helpers ${JSON.stringify(j.helpers)}`);
+      if (j.session) say(`session ${JSON.stringify(j.session)}`);
       if (a.status === 200 && j.exitCode === 0) { stdout(`${typeof j.result === 'string' ? j.result : ''}\n`); return EXIT.OK; }
       const reason = oneLine(j.reason ?? j.error).replace(/^the job ran past its timeout/, 'timed out').slice(0, 2000);
       if (j.exitCode === 3) return end(EXIT.NOT_TAKEN, `the job service has no lane with room${reason ? ` (${reason})` : ''}`);

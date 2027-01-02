@@ -1,6 +1,7 @@
 // The sheets of the machines: what each machine says it can host (src/needs.mjs checkSheet). A sheet describes a machine; it never
 // names a ticket and never asks for work. One table on the board keeps them (machine_sheets): machine, hash of the needs fields and
 // build, body, whether the machine sent it, time. A new hash adds a row; the same hash moves the time; rows older than 30 days go.
+import { backoff } from './until.mjs';
 import { createHash } from 'node:crypto';
 import { runJob } from '../adapters/agent/remote.mjs';
 import { basename } from 'node:path';
@@ -8,12 +9,13 @@ import { readFileSync } from 'node:fs';
 import { checkSheet, sheetNames, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
 import { sleep } from './time.mjs';
+import { REPO } from './releases-check.mjs';
 
 export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; // RAILWAY: a Railway slot with no running cell
 export const cellName = id => `cell:${id}`;
 export const FRESH_MS = 3_600_000; // a sent sheet counts for an hour
 export const ASK_EVERY_MS = 600_000, ASK_LIMIT_MS = 30_000;
-export const ASK_NOW = 'sheets:ask'; // kv: a time (ms) or 1: something changed (settings, a cell turned healthy, a remote call failed), ask at the next tick
+export const ASK_NOW = 'sheets:ask'; // kv: a time (ms) or 1: something changed (settings, a cell turned healthy, a remote call failed), ask at the first tick from that time on
 export const NO_FRESH = 'no fresh sheet';
 export const UP_STALE_MS = 900_000; // a cell record that says up, whose health was last read longer ago than this, is not running: the cell tick reads it every minute
 // The oldest build whose sheet counts: the cell version of this engine (cell/VERSION), the first one whose sender runs the five checks.
@@ -148,6 +150,25 @@ const clearNamesAlarm = (db, machine) => db.clearAlarm?.(`sheet-names:${machine}
 // count as a recovery, and many of them file a fix ticket for a cause that no longer exists.
 const sweepNamesAlarms = db => db.dropAlarms?.('sheet-names:');
 
+// The engine itself asks for the sheet, so an engine that "did not answer" that machine was only restarting or busy: no lack of the machine.
+// The engine is asked for again in a minute, and until it answers the last word of the machine stands, for an hour at most: a link that
+// stays broken longer is a lack. ENGINE_DROP (kv, ms): since when the machine got no answer.
+export const ENGINE_DROP = 'sheets:enginedrop', DROP_AGAIN_MS = 60_000;
+const DROPPED = /answered 50[234]\b|time(?:d )?-?out|aborted|fetch failed|ECONN/i;
+function overDrop(db, machine, body) {
+  if (machine !== OTHER) return body;
+  if (body.engine !== false || !DROPPED.test(String(body.lacks?.engine ?? ''))) { db.kvDelete(ENGINE_DROP); return body; }
+  const last = lastSent(db, machine), lately = !!last && db.now() - last.at <= FRESH_MS; // a machine that was silent for an hour starts a new count
+  const since = (lately && Number(db.kv(ENGINE_DROP) ?? 0)) || db.now();
+  if (db.now() - since > FRESH_MS) return body;
+  db.kv(ENGINE_DROP, String(since));
+  db.kv(ASK_NOW, String(db.now() + DROP_AGAIN_MS));
+  let held = false; try { held = JSON.parse(last?.body ?? '{}').engine === true; } catch {}
+  if (!held) return body;
+  const { engine: _, ...lacks } = body.lacks;
+  return { ...body, engine: true, lacks };
+}
+
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.
 async function one(db, machine, host, ctx, ask, build = null) {
@@ -158,6 +179,7 @@ async function one(db, machine, host, ctx, ask, build = null) {
     if (!lastSent(db, machine)) put(db, machine, composed(machine === OTHER ? OTHER : 'cell', ctx, { names: await Promise.resolve(ctx.runnerRepos?.()).catch(() => null) }), false);
     return;
   }
+  if (!Array.isArray(body)) body = overDrop(db, machine, body);
   try { put(db, machine, fromRunner(body, machine, ctx, build), true); db.clearAlarm?.(alarmKey(machine)); clearNamesAlarm(db, machine); }
   catch (e) { if (!db.alarmed(alarmKey(machine)).count) db.alarm({ key: alarmKey(machine), text: `the sheet of ${machine} is refused: ${e.message}. The last good sheet stays until it is an hour old.` }); }
 }
@@ -185,25 +207,38 @@ export async function askSheets(db, ctx, ask) {
 // A stale sheet of the other Mac (a `dev` build, or older than MIN_BUILD): the engine takes the next step itself. It sends one job to the
 // Mac's own receiver that updates the receiver from current main, and asks for the sheet again. When it cannot send the job, or the next
 // ask after the job (a cycle later) is still stale, it raises one alarm, the hand step: the commands of the cell guide section "Set up a
-// Mac with the five things" and each thing the sheet lacks. A current sheet clears both.
-export const UPDATE_SENT = 'sheets:update'; // kv: the time (ms) of the update job last sent
+// Mac with the five things" and each thing the sheet lacks, and sends the job again each hour while the sheet stays stale: one failed job
+// must not keep that Mac on an old receiver. A current sheet clears both.
+export const UPDATE_SENT = 'sheets:update'; // kv (json): the update jobs sent for the build now needed: { at, n, need, answer }
+export const UPDATE_AGAIN_MS = 60 * 60_000; // the wait after the first job; it doubles with each job that did not take, up to UPDATE_AGAIN_MAX_MS
+export const UPDATE_AGAIN_MAX_MS = 24 * 60 * 60_000;
+export const updateWait = n => backoff(n, UPDATE_AGAIN_MS, UPDATE_AGAIN_MAX_MS);
+const lastJob = db => { try { const j = db.kvJson(UPDATE_SENT); return j && typeof j === 'object' && Number.isFinite(j.at) ? j : null; } catch { return null; } };
 export const handKey = `sheet-update:${OTHER}`;
 export const COMMANDS = ['node cell/mac.mjs update --root <folder>', 'node cell/mac.mjs status --root <folder>', 'node cell/client.mjs --at <address> --keychain <service>:<account> sheet'];
-export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the repository main, find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
+// The job starts in a checkout of the home repository, so it names the one that holds the receiver.
+export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the main branch of https://github.com/${REPO} (not of the repository you start in), find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
 const lacksOf = sheet => Object.entries(sheet.lacks ?? {}).map(([k, v]) => `${k} (${v})`);
 export async function updateStale(db, ctx) {
   const r = lastSent(db, OTHER), sheet = r ? JSON.parse(r.body) : null;
   if (!sheet || !staleBuild(sheet.build)) { db.kvDelete?.(UPDATE_SENT); db.clearAlarm?.(handKey); return; }
-  const sent = Number(db.kv(UPDATE_SENT));
-  if (sent && db.now() - sent < ASK_EVERY_MS) return; // the job was sent lately: give the receiver its cycle
-  let why = sent ? 'it was still stale after an update job' : null;
-  if (!sent) {
+  const job = lastJob(db), now = db.now(), newer = !!job && job.need !== MIN_BUILD;
+  const lately = !!job && !newer && now - job.at < ASK_EVERY_MS; // the job was sent lately: give the receiver its cycle
+  const due = !job || newer || now - job.at >= updateWait(job.n);
+  let why = job ? `it was still stale after ${job.n === 1 ? 'an update job' : `${job.n} update jobs`}${job.answer ? `; the last job answered: ${job.answer}` : ''}` : null;
+  if (due) {
     if (typeof ctx.update !== 'function') why = 'the engine has no job runner to send the update through';
-    else try { await ctx.update(UPDATE_JOB); db.kv(UPDATE_SENT, String(db.now())); db.kv(ASK_NOW, '1'); return; } catch (e) { why = `the update job did not run: ${String(e?.message ?? e).slice(0, 150)}`; }
-  }
-  if (db.alarmed(handKey).count) return;
+    else try {
+      const out = await ctx.update(UPDATE_JOB), answer = String(out ?? '').trim().slice(-300);
+      db.kv(UPDATE_SENT, JSON.stringify({ at: now, n: newer || !job ? 1 : job.n + 1, need: MIN_BUILD, answer }));
+      db.kv(ASK_NOW, '1'); return;
+    } catch (e) { why = `the update job did not run: ${String(e?.message ?? e).slice(0, 150)}`; }
+  } else if (!why) return;
+  if (lately && !db.alarmed(handKey).count) return;
   const lacks = lacksOf(sheet);
-  db.alarm({ key: handKey, text: `The other Mac's sheet is stale (build ${sheet.build}) and ${why}. Do these on that Mac, from a current checkout, as the cell guide section "Set up a Mac with the five things" says: ${COMMANDS.join('; ')}. It still lacks: ${lacks.length ? lacks.join('; ') : 'nothing named'}.` });
+  const text = `The other Mac's sheet is stale (build ${sheet.build}) and ${why}. Do these on that Mac, from a current checkout, as the cell guide section "Set up a Mac with the five things" says: ${COMMANDS.join('; ')}. It still lacks: ${lacks.length ? lacks.join('; ') : 'nothing named'}.`;
+  if (db.alarmed(handKey).count && db.alarms?.().find(a => a.key === handKey)?.text === text) return;
+  db.alarm({ key: handKey, text });
 }
 
 // A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway

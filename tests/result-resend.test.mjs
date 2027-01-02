@@ -134,7 +134,19 @@ test('a RESULT line in an earlier message is read when the final text is empty, 
   assert.equal(r.result, '19 drafts are ready');
   assert.equal(calls.length, 1, 'no resend');
   const none = cliAgent({ run: async () => stream('', 'Nothing to report.') });
-  await assert.rejects(none.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /no RESULT line/.test(e.message));
+  // After every resend with no line anywhere, the step fails a try with the agent's last words: no shape fault, so no question to the owner.
+  const go = ag => ag.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  await assert.rejects(go(none), e => !e.shape && /agent failed: Nothing to report\./.test(e.message));
+  await assert.rejects(go(cliAgent({ run: async () => stream('') })), e => !e.shape && /The agent ended with no words and no RESULT line\./.test(e.message));
+  await assert.rejects(go(cliAgent({ run: async () => stream('Done {all pushed} but no line.') })), e => !e.shape && /agent failed: Done/.test(e.message));
+});
+
+// A session that cannot be resumed (no resume flag, or no session id) and gave no RESULT line cannot be sent back: it fails the try, never a shape fault.
+test('no RESULT line from a CLI that cannot resume fails the try with its words, with no shape fault', async () => {
+  const calls = [];
+  const a = cliAgent({ cmd: 'fake', args: [], output: 'text', run: async () => { calls.push(1); return 'I pushed the branch and stopped.'; } });
+  await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => !e.shape && /agent failed: I pushed the branch/.test(e.message));
+  assert.equal(calls.length, 1);
 });
 
 // A build (step build/make) ended on "$.steps[0]: expected object, got string" after every resend.
@@ -323,4 +335,12 @@ test('a build that answers in prose after every resend fails its try with its wo
   const { a, calls } = agent(['I changed nothing: this machine lacks the live board.']);
   await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape !== true && e.failed?.reason === 'I changed nothing: this machine lacks the live board.' && !e.blocked);
   assert.equal(calls.length, 1 + RESULT_RESENDS);
+});
+
+test('a dropped finding named by its title is read with that title as its key', () => {
+  const line = 'RESULT: {"status":"done","result":"audit done","dropped":[{"title":"slow-page","reason":"measured fine"},{"title":"odd-color"},"old-card"]}';
+  const r = parseResult(line);
+  assert.deepEqual(r.dropped.map(d => d.key), ['slow-page', 'odd-color', 'old-card']);
+  assert.equal(r.dropped[0].reason, 'measured fine');
+  assert.equal(r.dropped[1].reason, '', 'a missing reason is left for the audit check to name');
 });

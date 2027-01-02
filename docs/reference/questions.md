@@ -112,6 +112,8 @@ outcome-factory questions check presses [--why] [--config <file>]
 
 Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
 
+When `OF_ENGINE_ADDRESS` and `OF_ENGINE_TOKEN` are set, the command reads the live engine's report (`GET /api/presses`); when they are not, or the engine does not answer, it reads the store named by the config on its own machine.
+
 | Press | Effect |
 | --- | --- |
 | Loaded | Adds 1. |
@@ -121,15 +123,15 @@ Each press of Open page has a start record and an end record (`POST /api/questio
 | Failed | Resets to 0. |
 | Start record with no end record after 15 seconds | Resets to 0. |
 
-It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing. `--why` prints the number, one `missing:` line for each case still absent, then the 30 newest presses, each with its start, its end, its place, its outcome and the reason it counted, added nothing or reset. Run from a folder with no config file, it reads the config in the board's own config folder.
+The engine closes a start record that has no end record after 15 seconds with its own end record (a closed tab, a reload, a restart or an error): loaded when the start record says the page answered, a reason when the start gave one, failed when the start never finished. The planted press puts its held test ticket back whenever a tracker pull closed or dropped it, and cuts a planted press that runs longer than 90 seconds. It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing. `--why` prints the number, one `missing:` line for each case still absent, then the 30 newest presses, each with its start, its end, its place, its outcome and the reason it counted, added nothing or reset. Run from a folder with no config file, it reads the config in the board's own config folder.
 
 ## The planted press
 
-Each hour the engine presses Open page on a real card of its own planted test question, in a headless browser, by turns on the Needs page, in the graph and on the answer sheet. Once a day it stops the page server first. It runs one press at a time and never touches a real question: the planted question lives on a ticket of its own (`press-test`).
+Each hour the engine presses Open page on a real card of its own planted test question, in a headless browser, by turns on the Needs page, in the graph and on the answer sheet. Once a day it stops the page server first. It runs one press at a time and never touches a real question: the planted question lives on a ticket of its own (`press-test`). With a connected tracker the planted ticket carries the tracker's source, so the tracker check accepts it and nothing is filed there. A planted press that cannot make its question or page is a test fault: `GET /api/presses` lists it under `testFaults`, it is no press on a kept page and it never resets the count.
 
 ## Chat opens
 
-`questions check chat-opens` prints one number and nothing else: how many of the newest presses on Chat about this question, in a row, ended within 2 seconds with a working field (it takes text and Send can be pressed). It reads the records of `POST /api/chat-presses` and `POST /api/chat-presses/:id/end` and changes nothing. A store it cannot read prints no number and exits 1.
+`questions check chat-opens` prints one number and nothing else: how many of the newest presses on Chat about this question, in a row, ended within 2 seconds with a working field (it takes text and Send can be pressed). It reads the records of `POST /api/chat-presses` and `POST /api/chat-presses/:id/end` and changes nothing. A store it cannot read prints no number and exits 1. With `OF_ENGINE_ADDRESS` and `OF_ENGINE_TOKEN` set it asks the live engine (`GET /api/chat-opens`) and reads no store of its own; otherwise it reads the store of the config, or the board's config folder when the current folder has none, and `--why` starts with a `store:` line that names the store and how many chat presses it holds.
 
 | A press | Effect |
 | --- | --- |
@@ -139,7 +141,7 @@ Each hour the engine presses Open page on a real card of its own planted test qu
 | The closed note on an open question | Resets to 0. A closed note on a question that is closed adds nothing. |
 | A start with no end after 10 seconds | Resets to 0. A start younger than 10 seconds waits. |
 
-It prints 0 until the good presses hold all four: a planted press from the Needs page, a planted press from the graph, a planted press with the earlier messages held back 5 seconds, and a real press from the Mac app. `--why` prints the number, then one line for each missing case (`missing: no ...`) and one for each failed press. It also names the cause of a press that cannot run: `missing: no planted press has run yet` (the hourly job starts 90 seconds after the engine), `missing: the press browser: ...` (no Chrome or no puppeteer-core) and `missing: the app did not answer the press: ...`. A real press from the Mac app is written by `POST /api/chat-presses` (start) and `POST /api/chat-presses/:id/end` with `place: mac`, stored in the engine store under `chat-press:`.
+It prints 0 until the good presses hold all three: a planted press from the Needs page, a planted press from the graph, and a planted press with the earlier messages held back 5 seconds (that press has 5 more seconds to end, since its field may wait for the messages). A real press from the Mac app adds to the run but is no case. `--why` prints the number, then one line for each missing case (`missing: no ...`) and one for each failed press. Its first line after the missing cases is `last reset: <rule>: press <id> ...`, the rule that last set the count back to 0 and the press behind it (a press with no working field, the closed note on an open question, or a start with no end record after 10 seconds). A press that ended too late to count adds the line `the newest press that did not count was slow, so the count cannot rise: ...` with its time and limit. It also names the cause of a press that cannot run: `missing: no planted press has run yet` (the hourly job starts 90 seconds after the engine), `missing: the press browser: ...` (no Chrome or no puppeteer-core) and `missing: the app did not answer the press: ...`. A press from the Mac app is written by `POST /api/chat-presses` (start) and `POST /api/chat-presses/:id/end` with `place: mac`, stored in the engine store under `chat-press:`.
 
 ### The planted press
 
@@ -185,6 +187,10 @@ It prints 0 while any kept page has no record, and until the loaded records hold
 ### The planted pages
 
 The engine keeps five test pages on a planted ticket (`planted-pages`) for the cases real questions do not hold yet: an old page, a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link. Their records count. The planted ticket is no ticket and shows nowhere in the app.
+
+## Commands that run as they are pasted
+
+The owner does not know where a repository lies on his machine, so each entry of `commands` must run as it is pasted in a new Terminal window. An agent's question goes back to it once when an entry has a blank to fill (`<your checkout>`, `/path/to/`), is words in place of a command, or works only inside a folder it does not name. A step that needs a folder gives it in full from `~`, uses `gh` with `-R owner/name`, or makes a new copy first. The check is `commandFaults` in `src/command-place.mjs`.
 
 ## Run the commands of a question
 

@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync, mkd
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFile, execFileSync, spawn, fork } from 'node:child_process';
-import { watchFront, keepReading } from '../src/front-watch.mjs';
+import { watchFront, keepReading, reviveOff, retryLocked } from '../src/front-watch.mjs';
 import { homedir, tmpdir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
@@ -28,26 +28,26 @@ import { burstCells, placeAnew, liftedCases } from '../adapters/agent/cells.mjs'
 import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
-import { routeSkips, hereSkips, routeList, hereList, hereLine } from '../src/route-order.mjs';
+import { routeSkips, hereSkips, routeList, hereList, hereLine, hereDetail, hereCounted } from '../src/route-order.mjs';
 import { idleWaitLog, idleWaitLines, idleWaitCauses } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
-import { saveSettings, editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
+import { saveSettings, editConfig, loadConfig, storePathOf, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
 import { createApi } from '../src/api.mjs';
 import { npmCli } from '../adapters/npm.mjs';
-import { pressReport, startPress, endPress } from '../src/page-press.mjs';
+import { pressReport, startPress, endPress, closeLostPresses } from '../src/page-press.mjs';
 import { pressCounts, storedPresses } from '../src/check-presses.mjs';
-import { plantedPress as plantedPagePress } from '../src/page-planted.mjs';
+import { plantedPress as plantedPagePress, plantedTask } from '../src/page-planted.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
 import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-check.mjs';
 import { watchClonometer } from '../src/clonometer-check.mjs';
-import { chatOpens } from '../src/chat-presses.mjs';
+import { chatOpens, readPresses } from '../src/chat-presses.mjs';
 import { chatsOpens, opensJob } from '../src/chats-opens.mjs';
 import { casesCount, CHAT_CODE, defaultAppRepo } from '../src/chats-cases.mjs';
 import { fileFiling } from '../src/filing-door.mjs';
@@ -100,7 +100,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser, healthTools, checkSite, startedEnv, cookieSource, cleanupRun, noteRun, startsFile, logLook } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser, healthTools, checkSite, startedEnv, cookieSource, cleanupRun, noteRun, startsFile, logLook, sweepJobBrowsers } from '../src/signed-in-browser.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
 import { readSite } from '../src/browser-live-check.mjs';
 import { runHealth, healthLine, plantedLooks, PLANT_EVERY_MS } from '../src/browser-health.mjs';
@@ -119,19 +119,22 @@ import { register, secrets } from '../src/webhooks.mjs';
 import { hookHealth } from '../src/hook-health.mjs';
 import { hookDoor } from '../src/hook-door.mjs';
 import { readMemory, readMemoryBeside, formatMemory } from '../src/memory.mjs';
+import { startFreezeRecorder, freezeFile } from '../src/freeze-recorder.mjs';
+import { trackJob } from '../src/freeze-jobs.mjs';
+import { runawayPass } from '../src/runaway-rows.mjs';
+import { startsByCaller, startsLine } from '../src/command-starts.mjs';
 import { reading, append as logMemory, mark as markMemory, readLog, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
 import { runReaderTrial, readerHoldBack, readerTrialAtStart } from '../src/trial-reader.mjs';
-import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
+import { runLightWindowTrial, runSleepTrial, liveReading, LIVE_EVERY_MS, windowTrialAtStart } from '../src/trial-window.mjs';
 import { startQueue } from '../src/start-queue.mjs';
-import { runWatcherTrial, watcherTrialAtStart, watcherReading } from '../src/trial-watcher.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { trackerOf } from '../adapters/tracker/index.mjs';
 import { openStream, openStreamText } from '../src/open-stream.mjs';
-import { convertOldProofs, scheduledConvert, CONVERT_EVERY_HOURS } from '../src/proof-convert.mjs';
+import { convertOldProofs, convertPass, convertTracker, CONVERT_EVERY_HOURS } from '../src/proof-convert.mjs';
 import { standardRows, standardLines } from '../src/proof-standard.mjs';
 import { auditProofs, judgedNumbers, noEvidence, auditLines, bareLines, reachOf } from '../src/proof-check.mjs';
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
@@ -152,7 +155,7 @@ import { noteRunnerFile, RUN_VAR } from '../src/caller.mjs';
 import * as phone from '../src/phone.mjs';
 import { createAlerts } from '../src/push.mjs';
 import { messagesCount } from '../src/owner-alerts.mjs';
-import { sleep, clock } from '../src/time.mjs';
+import { sleep, clock, HOUR } from '../src/time.mjs';
 import { CLOSED_STAGE } from '../src/stage.mjs';
 
 const platform = createPlatform();
@@ -203,14 +206,13 @@ async function bootOne(cfg, check) {
   nameKernel(kernel); // every GitHub caller of this process that is handed no kernel uses this one
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
+  if (cfg.adapters?.agent?.preset === 'demo') delete cfg.runbooks.waiting; // the demo board starts no work
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
   const ctl = createController(db, { between: true, repoMap: repos, selfTest: selfTestSetting(cfg), lanes: cfg.lanes, slots: cfg.slots, sideJobs: cfg.sideJobs, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     heatFile: () => (b.cfg.guard?.verdict === undefined ? verdictFiles() : b.cfg.guard.verdict), // the heat verdict; null turns the heat cap off
     mapStatus: (name, meaning) => adapters.tracker?.setStates?.(saveStatus(o.config, name, meaning)), // a status question's answer, saved as Settings > Statuses saves it
-    // The one shared job watcher, beside the database; it runs only while the trial switch `watcher` is on (ships off).
-    watcher: { dir: dirname(resolve(cfg.db)), on: () => trialGuard({ file: trialFile(cfg.db), root }).active('watcher') },
     remoteMeter: () => b.machine.remote(), // the other machine's meter, shared with GET /api/meters (remoteSlots.guard)
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; with the tracker's set, its pull is a slow fallback
@@ -323,7 +325,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
 
 // The front process: forked with the engine's socket, token and database; it answers with the port it holds. It always holds the port;
 // null only when it cannot start (the keeper then tries again with a growing wait). `alarm` is raised once for a bad live reading.
-async function startFront({ db, token, web, port, keepSocket = false, guard = null, alarm = () => {} }) {
+async function startFront({ db, token, web, port, api = {}, keepSocket = false, guard = null, alarm = () => {}, clear = () => {} }) {
   const socket = engineSocket(db);
   if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
   try {
@@ -332,11 +334,11 @@ async function startFront({ db, token, web, port, keepSocket = false, guard = nu
       const t = setTimeout(() => no(new Error('no answer in 10 s')), 10_000);
       child.once('message', m => { clearTimeout(t); m.bound ? ok(m.bound) : no(new Error(m.failed ?? 'refused')); });
       child.once('exit', () => { clearTimeout(t); no(new Error('exited')); });
-      child.send({ socket, token, db: resolve(db), web, port });
+      child.send({ socket, token, db: resolve(db), web, port, api });
     }).catch(e => { try { child.kill(); } catch {} throw e; });
-    // A reading of the live sample is kept one by one. A bad one restarts the front process with one alarm; the keeper starts it again,
-    // and the change stays on.
-    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, kill: () => child.kill(), judged: () => guard.active('changes') }, m.reading); });
+    // A reading of the live sample is kept one by one. A bad one raises one alarm and stops the kept ticket list only;
+    // the front process and the change stay on.
+    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, clear, log: m => console.error(m), judged: () => guard.active('changes'), stateDir: dirname(resolve(db)) }, m.reading); });
     return { child, socket, port: bound };
   } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
@@ -365,7 +367,7 @@ const FORMS = {
   chats: ['chats check opens|answers|cases|runs [--why]'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
-  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--counts|--sheets|--unnamed', 'slots check --old-marks|--mac-starts|--unexplained', 'slots check --route-order [--list] --hours <n>','slots check --here-only [--list] [--hours n]','slots check --idle-waits [--hours n]', 'slots why', 'slots holds [--json] [--release <text>]'],
+  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--counts|--sheets|--unnamed', 'slots check --old-marks|--mac-starts|--unexplained', 'slots check --route-order [--list] --hours <n>','slots check --here-only [--list] [--hours n]','slots check --idle-waits [--hours n] [--list]', 'slots why', 'slots holds [--json] [--release <text>]'],
   stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
   faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports [--list]', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone', 'faults --fixes-held'],
   proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats', 'proof presses --ended|--started'],
@@ -377,7 +379,7 @@ const FORMS = {
   lanes: ['lanes'],
   lane: ['lane <id> <live|off>'],
   memory: ['memory [--json|--window|--overhead|--mark <label>]'],
-  trial: ['trial check <change>|--unproved', 'trial run jobs|changes|reader|watcher'],
+  trial: ['trial check <change>|--unproved', 'trial run jobs|changes|reader'],
   'start-checks': ['start-checks [file]'],
   learn: ['learn'],
   claude: ['claude [status [--check]|login [--console]] [--json]'],
@@ -566,9 +568,10 @@ const commands = {
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
     const pageServerStart = async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; };
-    const api = createApi(b.db, { token, pageServer: { start: pageServerStart}, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    // The stream's whole-list comparison writes every ticket to JSON, so it runs once at the first change and then once an hour.
+    const api = createApi(b.db, { token, stream: { checkMs: HOUR }, pageServer: { start: pageServerStart}, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), designApps: () => b.cfg.adapters.agent?.browser?.apps ?? null, githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       light: (g => ({ on: () => g.active('light-window'), reading: r => g.reading('light-window', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
-      changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
+      changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), skip: e => g.skip('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: hookOpts, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: async (tag, name) => packedPicture(tag, name) ?? pictures.get(tag, name), restart: () => restartOnce(VERSION) } });
@@ -579,13 +582,16 @@ const commands = {
     // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
-    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard, alarm: a => b.db.alarm(a) };
+    setInterval(() => reviveOff({ guard: readerGuard, clear: k => b.db.clearAlarm(k) }), 5_000).unref(); // a change a fault switched off comes back by itself
+    let lockRetry = false; // a trial a lock failed runs again after its short rest, one at a time
+    setInterval(() => { if (lockRetry) return; lockRetry = true; (() => retryLocked({ guard: readerGuard, clear: k => b.db.clearAlarm(k), trials: { changes: () => changesTrialApart(resolve(o.config)), reader: () => runReaderTrial({ guard: readerGuard, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db), isolate: true, switchOn: false }).then(r => r.record) } }).catch(() => {}).finally(() => { lockRetry = false; }))(); }, 60_000).unref();
+    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k) };
     const socket = engineSocket(b.cfg.db);
     try { rmSync(socket, { force: true }); } catch {}
-    let liveBase = null; // where the serving engine answers: the window trials take a reading there about every minute while they are on
+    let liveBase = null; // where the serving engine answers: the window trials take a reading there every 10 minutes while they are on
     let ending = false;
     const closeApi = api.close.bind(api);
-    api.close = cb => { ending = true; pages.front?.child.kill(); return closeApi(cb); };
+    api.close = cb => { ending = true; if (process.env.OF_SUPERVISED) { try { pages.front?.child.disconnect(); } catch { pages.front?.child.kill(); } } else pages.front?.child.kill(); return closeApi(cb); }; // under a supervisor that starts the engine again, the front ends itself after its stay (src/front-main.mjs)
     // A front process that dies is started again within 2 seconds; after 3 deaths in a minute, with a growing wait and one alarm.
     const keeper = watchFront({
       start: async () => {
@@ -613,9 +619,6 @@ const commands = {
     // An update that changed the jobs files leaves the switch on with a stale record: the old start runs while the trial runs again here, by itself.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('jobs-trial', () => g.decide('jobs', async () => (await jobsTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `jobs trial after update: ${r} way`), e => console.error(`jobs trial: ${e.message}`)))(); });
-    // The watcher ships off and nothing else switches it on: a start with no record for the files that run runs its trial, and a pass turns it on for new jobs.
-    trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
-      return work.track('watcher-trial', () => watcherTrialAtStart({ guard: g, root }).then(r => console.log(new Date().toISOString(), `watcher trial at start: ${r} way`), e => console.error(`watcher trial: ${e.message}`)))(); });
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('changes-trial', () => g.revive('changes', () => changesTrialApart(resolve(o.config))).then(r => console.log(new Date().toISOString(), `changes trial after update: ${r} way`), e => console.error(`changes trial: ${e.message}`)))(); });
     // The hidden-window trial: a start with no valid record for its files runs it on a copy and writes the sleep section of the trial file.
@@ -640,7 +643,7 @@ const commands = {
       dueTimer = setTimeout(() => wake(), Math.max(ms + 5, 1000)); dueTimer.unref?.();
     };
     const p = sched.own(joinPasses(() => wake())); // wakes from other processes join the next pass
-    const timed = async opts => { const t0 = Date.now(); p.began(); try { await pullAndTick(b, opts); } finally { p.ended(); try { api.publish(); } catch (e) { console.error(`engine facts: ${e.message}`); } } faults.slow(Date.now() - t0); };
+    const timed = async opts => { const t0 = Date.now(); p.began(); try { await trackJob('tick', () => pullAndTick(b, opts)); } finally { p.ended(); try { api.publish(); } catch (e) { console.error(`engine facts: ${e.message}`); } } faults.slow(Date.now() - t0); };
     const loop = one(async () => { try { platform.rotateLog(); await endingTick(b.db, timed); } finally { arm(); } });
     const wake = one(async () => { try { await endingTick(b.db, () => timed({ pull: false })); } finally { arm(); } });
     sched.listen(b.db, 'event', ev => (ev?.joined ? p.soon() : p.go()));
@@ -652,7 +655,7 @@ const commands = {
       idle: () => !b.cfg.paused && !b.ctl.isPaused() && b.db.openRuns().length === 0 && schedule(b.db, layoutOf(b.cfg.lanes ?? [], b.cfg.machineSlots ?? b.cfg.slots ?? 1, b.cfg.pools ?? [])).length === 0 });
     sched.interval(serial(e => console.error(`alerts: ${e.message}`))(() => alerts.look()), 10_000).unref();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
-    const stop = () => (restarting = true, markStopping(), Promise.race([alerts.stopping(), sleep(3000)]).then(() => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: async () => { await work.drain(); await endGithub(); }, endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) })));
+    const stop = () => (restarting = true, markStopping(), Promise.race([alerts.stopping(), sleep(3000)]).then(() => stopEngine({ sched, api, ctl: b.ctl, db: b.db, closePresses: () => closeLostPresses(b.db, { all: true }), release, drain: async () => { await work.drain(); await endGithub(); }, endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) })));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
@@ -694,7 +697,7 @@ const commands = {
       }
       return { version: VERSION, latest: seen?.latest ?? null, available: !!seen && seen.latest !== VERSION, auto: auto() };
     };
-    const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: async () => { await work.drain({ except: ['update'] }); await endGithub(); }, version, supervised: process.env.OF_SUPERVISED,
+    const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, closePresses: () => closeLostPresses(b.db, { all: true }), release, drain: async () => { await work.drain({ except: ['update'] }); await endGithub(); }, version, supervised: process.env.OF_SUPERVISED,
       spawnNew: () => spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref(),
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
@@ -719,7 +722,7 @@ const commands = {
     // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
     const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(alarmed(b.db, 'gitCleanup', () => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path))));
     // The old-proof conversion pass (src/proof-convert.mjs), the same as `proof convert --apply`, every few hours on the engine machine.
-    const convertOne = serial(e => console.error(`proof convert: ${e.message}`))(alarmed(b.db, 'proofConvert', async () => { const t = b.cfg.adapters?.tracker; await scheduledConvert(b.db, { tracker: t?.kind === 'linear' ? linear({ ...t }) : null, parentJob: t?.parentJob }); }));
+    const convertOne = serial(e => console.error(`proof convert: ${e.message}`))(convertPass(b.db, () => b.cfg.adapters?.tracker));
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
     let clonometerUnread = 0; // reads the last pass could not make; the next pass comes after 15 minutes, not an hour
@@ -772,13 +775,13 @@ const commands = {
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
-      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null, pressStopped: async ({ place, ticket, round }) => {
+      press: plantedTask(work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { const gone = new Promise(ok => f.child.once('exit', ok)); if (f.child.exitCode === null && f.child.signalCode === null) { f.child.kill(); await Promise.race([gone, sleep(3000)]); } } : null, pressStopped: async ({ place, ticket, round, stoppedFirst }) => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome for Testing on this machine');
-        const r = await startPress(b.db, { ticket, round, place, planted: true, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
+        const r = await startPress(b.db, { ticket, round, place, planted: true, stoppedFirst, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
         if (!r.ok) { endPress(b.db, r.press, { result: 'reason' }); return; }
         const got = await chromeLoad(chrome)(r.url, {}).catch(() => null); // a real tab opens the page the press checked
         endPress(b.db, r.press, got ? { result: 'loaded', title: got.title, url: r.url } : { result: 'failed' });
-      } }); return true; })) },
+      } }); return true; }))),
       // The chat answers check (src/chat-answers.mjs): one reply each ten minutes, until 20 in a row or 60 replies; the contract and the reply code decide when it starts again.
       chatAnswers: { hours: () => 1 / 6, first: 150_000, run: work.track('chatAnswers', serial(e => console.error(`chat answers: ${e.message}`))(async () => { await answersJob(b); return true; })) },
       // The agent's runs through the live chat (src/chats-runs.mjs): off until chat.runs names its outcome, cases and released code.
@@ -821,6 +824,17 @@ const commands = {
     }) } }, { db: b.db });
     copies();
     sched.interval(copies, 30_000).unref();
+    // Every block of the main thread over 1 second, stored by a thread that does not freeze with it (src/freeze-recorder.mjs), and one alarm
+    // for a ticket that holds over 500 rows of one kind (src/runaway-rows.mjs), looked for every 10 minutes.
+    const freezes = startFreezeRecorder({ file: freezeFile(b.cfg.db), onFreeze: f => console.error(`freeze: the main thread was blocked ${(f.length / 1000).toFixed(1)} s at minute ${f.minute}; jobs: ${f.jobs.join(', ') || 'none'}; top frame: ${f.stack?.[0] ?? 'not read'}`) });
+    sched.own({ close: () => { freezes.stop(); } });
+    // A press of Open page that started and never ended (a closed tab, a reload, a restart) is closed with a failed end record after 15 s.
+    closeLostPresses(b.db);
+    sched.interval(() => { try { closeLostPresses(b.db); } catch (e) { console.error(`lost presses: ${e.message}`); } }, 5000).unref();
+    const runaway = serial(e => console.error(`runaway rows: ${e.message}`))(async () => { runawayPass(b.db); });
+    sched.interval(runaway, 10 * 60_000).unref();
+    // The `gh` commands started a minute, by the part that asks (src/command-starts.mjs), every 5 minutes.
+    sched.interval(() => console.error(startsLine(startsByCaller(5))), 5 * 60_000).unref();
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
     let lastCpu = { at: Date.now(), us: (u => u.user + u.system)(process.cpuUsage()) };
     const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
@@ -834,7 +848,8 @@ const commands = {
     const holding = { has: id => { try { return b.db.openRuns().some(r => String(id).startsWith(r.id)); } catch { return true; } } };
     startupCleanup(b.cfg.adapters?.agent?.browser, { running: holding, stateDir: dirname(b.cfg.db) }).catch(e => console.error(`browser start clean-up: ${e.message}`));
     const watched = {};
-    sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); watchBrowser(b.cfg.adapters?.agent?.browser, watched).catch(e => console.error(`browser: ${e.message}`)); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
+    const sweepJobs = serial(e => console.error(`browser sweep: ${e.message}`))(() => sweepJobBrowsers(b.cfg.adapters?.agent?.browser, { stateDir: dirname(b.cfg.db) })); // a job process that died leaves its browser
+    sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); watchBrowser(b.cfg.adapters?.agent?.browser, watched).catch(e => console.error(`browser: ${e.message}`)); sweepJobs(); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
     // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
     sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hourly', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
     // The routine check of the hidden browser (src/browser-health.mjs): each hour and once after an engine update or a new Chrome for Testing, at
@@ -863,8 +878,7 @@ const commands = {
       sched.interval(looks, PLANT_EVERY_MS).unref();
     }
     trialGuard({ file: trialFile(b.cfg.db), root }).register();
-    for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), 60_000).unref(); }
-    { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`watcher reading: ${e.message}`))(() => watcherReading(g, dirname(resolve(b.cfg.db)))), 60_000).unref(); }
+    for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), LIVE_EVERY_MS).unref(); }
     const watch = {};
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck, watch), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
@@ -1049,15 +1063,6 @@ const commands = {
       try {
         const { record, on } = await jobsTrial(cfg, g);
         console.log(`${record.result}: ${record.kinds.join(', ')}; servers answered: ${record.servers.join(', ') || 'none'}${on ? '; on' : ''}`);
-        process.exitCode = record.result === 'passed' ? 0 : 1;
-      } catch (e) { console.error(e.message); process.exit(1); }
-      return;
-    }
-    if (sub === 'run' && change === 'watcher') {
-      const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
-      try {
-        const { record, on } = await runWatcherTrial({ guard: g });
-        console.log(`${record.result}: ${record.checks} job(s), ${record.orphans} process(es) left, ${record.watchers} watcher(s)${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }
       return;
@@ -1349,13 +1354,23 @@ const commands = {
       // `questions check chat-opens|pages`: one number and nothing else; --why adds one line for each missing case and each failed record. An unreadable store, or no Chrome for `pages`, exits 1.
       // `questions check chat-opens`: one number and nothing else; --why adds one line for each missing case and each failed press. An unreadable store exits 1.
       if (what === 'presses') {
+        // With the engine's address and token in the environment (a machine that holds no live store), the live engine gives the report.
+        if (process.env.OF_ENGINE_ADDRESS && process.env.OF_ENGINE_TOKEN) {
+          try {
+            const res = await fetch(`${process.env.OF_ENGINE_ADDRESS.replace(/\/$/, '')}/api/presses`, { headers: { authorization: `Bearer ${process.env.OF_ENGINE_TOKEN}` }, signal: AbortSignal.timeout(20_000) });
+            const r = res.ok ? await res.json() : null;
+            if (r && Number.isFinite(r.count) && Array.isArray(r.missing) && Array.isArray(r.rows)) { console.log(o.why ? [r.count, ...r.missing.map(m => `missing: ${m}`), ...r.rows.slice(0, 30)].join('\n') : r.count); return; }
+          } catch { /* the engine does not answer: the store on this machine is read below */ }
+        }
         try {
           // Run from a folder with no config (a board worktree), it reads the board's own config folder.
           const file = !existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(join(homedir(), '.outcome-factory', 'config', o.config)) ? join(homedir(), '.outcome-factory', 'config', o.config) : o.config;
-          let cfg = loadConfig(file);
+          // Only the store's path is read from the config, not the whole file, so a lane in another shape never stops the check.
+          const cfg = { db: storePathOf(file) };
           const home = join(homedir(), '.outcome-factory', 'config', o.config);
           // A worktree's own config names a store that is not there: the live store is the one the board's config names.
-          if (!existsSync(cfg.db) && o.config === 'outcome-factory.json' && existsSync(home)) cfg = loadConfig(home);
+          if ((!cfg.db || !existsSync(cfg.db)) && o.config === 'outcome-factory.json' && existsSync(home)) cfg.db = storePathOf(home);
+          if (!cfg.db) throw new Error(`no config at ${file}`);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
           // Read only, with a busy wait, so a write the engine holds never fails the check; a lock that outlasts it is tried again.
           let db;
@@ -1383,14 +1398,27 @@ const commands = {
         return;
       }
       if (what !== 'chat-opens' && what !== 'pages') return usageError('usage: questions check chat-opens|chat-replies|pages|presses [--why]');
+      // `chat-opens` with the engine's address and token in the environment: the live engine gives the count, so a machine whose own store is
+      // empty or old never prints a 0 that the live presses do not hold. Without them, or when the engine does not answer, the store is read below.
+      if (what === 'chat-opens' && process.env.OF_ENGINE_ADDRESS && process.env.OF_ENGINE_TOKEN) {
+        try {
+          const res = await fetch(`${process.env.OF_ENGINE_ADDRESS.replace(/\/$/, '')}/api/chat-opens`, { headers: { authorization: `Bearer ${process.env.OF_ENGINE_TOKEN}` }, signal: AbortSignal.timeout(20_000) });
+          const r = res.ok ? await res.json() : null;
+          if (r && Number.isFinite(r.count) && Array.isArray(r.why)) { console.log(o.why ? [r.count, 'store: the live engine', ...r.why].join('\n') : r.count); return; }
+        } catch { /* the engine does not answer: the store on this machine is read below */ }
+      }
       let db;
       try {
-        const cfg = loadConfig(o.config);
+        // Run from a folder with no config (a board worktree), it reads the board's own config folder, as `presses` does.
+        const home = join(homedir(), '.outcome-factory', 'config', o.config);
+        const cfg = loadConfig(!existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(home) ? home : o.config);
         if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
         db = open(cfg.db);
         if (what === 'pages' && !findChrome()) { console.error('questions check: no Chrome found: set CHROME'); process.exitCode = 1; return; }
         const r = what === 'pages' ? pageOpens(db) : chatOpens(db);
-        console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
+        // --why names the store it read, so a count of 0 from a store that holds no press is told apart from a live 0.
+        const lines = what === 'chat-opens' ? [`store: ${resolve(cfg.db)}, ${readPresses(db).length} chat presses in it`, ...r.why] : r.why;
+        console.log(o.why ? [r.count, ...lines].join('\n') : r.count);
       } catch (e) { console.error(`questions check: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
       return;
     }
@@ -1472,7 +1500,7 @@ const commands = {
       return;
     }
     if (sub === 'convert') {
-      const cfg = loadConfig(o.config), db = open(cfg.db), t = cfg.adapters?.tracker, trk = o.apply && t?.kind === 'linear' ? linear({ ...t }) : null;
+      const cfg = loadConfig(o.config), db = open(cfg.db), t = cfg.adapters?.tracker, trk = o.apply ? convertTracker(t) : null;
       try { const r = await convertOldProofs(db, { apply: !!o.apply, ...(trk && { comment: (id, text, key) => trk.comment(id, text, key) }), parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tevidence ${r.evidenced}\tlacking ${r.lacking}\tlocked ${r.locked}\tcommented ${r.commented}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}\tno-evidence before ${r.noEvidenceBefore}${r.noEvidenceAfter == null ? '' : ` after ${r.noEvidenceAfter}`}`); } finally { db.close(); }
       return;
     }
@@ -1489,7 +1517,7 @@ const commands = {
   async faults() {
     for (const [flag, count] of [['audit-reads', auditReads], ['root-tickets', rootTickets], ['stayed-gone', stayedGone], ['fixes-held', fixesStayedGone]]) if (o[flag]) { const cfg = loadConfig(o.config), db = open(cfg.db); try { return console.log(count(db)); } finally { db.close(); } } // src/posthog-record.mjs
     const hours = o.hours === undefined ? 24 : Number(o.hours);
-    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { const out = reportsLines(db); console.log((o.list ? out : out.slice(0, 1)).join('\n')); } finally { db.close(); } return; }
+    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { const out = reportsLines(db, undefined, cfg.adapters?.repos ?? null); console.log((o.list ? out : out.slice(0, 1)).join('\n')); } finally { db.close(); } return; }
     if (!(o.untyped || o.unknown) || !(hours > 0)) return usageError(usageOf(['faults']));
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }
@@ -1558,9 +1586,9 @@ const commands = {
       return console.log(sub === 'why' ? (o.json ? JSON.stringify({ free: got.free, waiting: got.waiting }) : whyText(got)) : got.unexplained);
     }
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
-    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { const got = idleWaitLog(db, { hours: o.hours === undefined ? 24 : Number(o.hours) }); console.log(o.why ? [...idleWaitLines(got), ...idleWaitCauses(got).map(([c, n]) => `cause ${c}: ${n}`), got.length].join('\n') : got.length); } finally { db.close(); } return; } // src/idle-wait.mjs
+    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { const got = idleWaitLog(db, { hours: o.hours === undefined ? 24 : Number(o.hours) }); console.log((o.list || o.why ? [...idleWaitLines(got), ...idleWaitCauses(got).map(([c, n]) => `cause ${c}: ${n}`), got.length] : [got.length]).join('\n')); } finally { db.close(); } return; } // src/idle-wait.mjs
     if (sub === 'check' && o['mac-starts']) { const db = open(loadConfig(o.config).db); try { console.log(macStartsSinceWait(db)); } finally { db.close(); } return; } // src/mac-starts.mjs
-    if (sub === 'check' && o['here-only']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { if (o.list) for (const x of hereList(db, hours)) console.log(hereLine(x)); console.log(hereSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
+    if (sub === 'check' && o['here-only']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { const runs = hereList(db, hours, far); for (const x of runs) (o.list ? console.log(hereLine(x)) : null), console.error(hereDetail(x)); if (process.env.OF_CHECKIN_DETAIL) writeFileSync(process.env.OF_CHECKIN_DETAIL, JSON.stringify(hereCounted(runs))); console.log(runs.filter(x => !x.must).length); } finally { db.close(); } return; } // src/route-order.mjs
     if (sub === 'check' && o['route-order']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { if (o.list) for (const x of routeList(db, hours)) console.log(`${x.run} ${x.kind} took ${x.took}, could ${x.could.join(',')}: ${x.cause}`); console.log(routeSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
     if (sub !== 'check' || !(o['three-counts'] || o.counts)) return usageError(usageOf(['slots']));

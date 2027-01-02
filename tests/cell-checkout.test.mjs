@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -186,8 +186,19 @@ test('a save is said only for work origin holds; edits that cannot be committed 
 	assert.match(ended.unsaved, /ended by itself and left edits/);
 });
 
+test('sweep leaves the folders of a job that another live receiver runs', async () => {
+	const job = await prepare();
+	const second = createCheckouts({ root: join(base, 'root'), env, stateDir: join(base, 'state'), screen, urlFor: () => origin });
+	await second.sweep();
+	assert.equal(existsSync(job.dir), true);
+	assert.equal(readdirSync(join(base, 'state', 'hooks')).includes(job.dir.split('/').pop()), true);
+	await job.finish({});
+});
+
 test('sweep removes what a dead process left', async () => {
 	const job = await prepare();
+	const gone = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
+	writeFileSync(join(base, 'state', 'hooks', job.dir.split('/').pop(), 'owner.pid'), gone);
 	const fresh = createCheckouts({ root: join(base, 'root'), env, stateDir: join(base, 'state'), screen, urlFor: () => origin });
 	await fresh.sweep();
 	assert.equal(existsSync(job.dir), false);
@@ -223,4 +234,65 @@ export const screen = async ({ lines }) => {
 	assert.equal(run('commit', '-qm', 'page').status, 0);
 	assert.equal(push(job, 'origin', 'HEAD:work').status, 0);
 	await job.finish({});
+});
+
+test('a job pushes lesson branches and new note files to a configuration repository, and nothing else', async () => {
+	const rules = join(base, 'rules.git'), plain = join(base, 'plain.git'), first = join(base, 'rules-seed');
+	for (const r of [rules, plain]) execFileSync('git', ['init', '-q', '--bare', '-b', 'main', r], { env });
+	execFileSync('git', ['clone', '-q', rules, first], { env, stdio: 'ignore' });
+	mkdirSync(join(first, 'inbox'));
+	writeFileSync(join(first, 'inbox', 'old.md'), 'old\n'); writeFileSync(join(first, 'rule.md'), 'rule\n');
+	git(first, 'add', '-A'); git(first, 'commit', '-qm', 'first'); git(first, 'push', '-q', 'origin', 'HEAD:main'); git(first, 'push', '-q', plain, 'HEAD:main');
+	// Refuses a commit asked about the job's own repository, as a public one with a private word would be.
+	const strict = join(base, 'strict.mjs');
+	writeFileSync(strict, `export const screen = async ({ url }) => url === ${JSON.stringify(rules)} ? { code: 0 } : { code: 1, why: 'screened out' };\n`);
+	const at = { 'acme/app': origin, 'acme/rules': rules };
+	const own = createCheckouts({ root: join(base, 'root-listed'), env, stateDir: join(base, 'state-listed'), screen: strict, pushes: [{ address: 'acme/rules', branches: ['lesson/'], notes: ['inbox'] }], urlFor: a => at[a] });
+	const job = await own.prepare({ jobId: 'abcdef012345', address: 'acme/app', branch: 'work' });
+	const e = { ...env, ...job.env };
+	let k = 0;
+	const work = (change, from = rules) => {
+		const dir = join(base, `lesson-${++k}`);
+		execFileSync('git', ['clone', '-q', '--depth', '1', `file://${from}`, dir], { env, stdio: 'ignore' });
+		git(dir, 'remote', 'set-url', 'origin', from);
+		change(dir);
+		return { dir, run: (...a) => spawnSync('git', ['-C', dir, ...a], { env: e, encoding: 'utf8' }) };
+	};
+	const save = w => { w.run('add', '-A'); const r = w.run('commit', '-qm', 'one'); assert.equal(r.status, 0, r.stderr); };
+	const main = () => git(rules, 'rev-parse', 'main');
+	const refused = (w, why, ...args) => { const was = main(), r = w.run('push', ...args); assert.notEqual(r.status, 0); assert.match(r.stderr, why); assert.equal(main(), was); };
+
+	const lesson = work(d => writeFileSync(join(d, 'rule.md'), 'new rule\n'));
+	save(lesson);
+	assert.equal(lesson.run('push', 'origin', 'HEAD:lesson/one').status, 0);
+	lesson.run('commit', '--amend', '-qm', 'put back on main');
+	assert.equal(lesson.run('push', '--force', 'origin', 'HEAD:lesson/one').status, 0, 'a lesson branch is put back on main');
+	refused(lesson, /deleting/, 'origin', ':lesson/one');
+	refused(lesson, /may not push/, 'origin', 'HEAD:other');
+	refused(lesson, /only add new note files/, 'origin', 'HEAD:main');
+	refused(lesson, /may not push/, 'origin', 'HEAD:refs/tags/x');
+
+	const note = work(d => writeFileSync(join(d, 'inbox', 'new.md'), 'note\n'));
+	save(note);
+	assert.equal(note.run('push', 'origin', 'HEAD:main').status, 0);
+	assert.equal(git(rules, 'show', 'main:inbox/new.md'), 'note');
+
+	for (const change of [d => writeFileSync(join(d, 'inbox', 'old.md'), 'changed\n'), d => rmSync(join(d, 'inbox', 'old.md')), d => { mkdirSync(join(d, 'inbox', 'deep')); writeFileSync(join(d, 'inbox', 'deep', 'x.md'), 'x\n'); }, d => writeFileSync(join(d, 'inbox', 'x.sh'), 'x\n'), d => symlinkSync('../rule.md', join(d, 'inbox', 'link.md'))]) {
+		const w = work(change); save(w);
+		refused(w, /only add new note files/, 'origin', 'HEAD:main');
+	}
+	// A change that a later commit takes back is still seen.
+	const hidden = work(d => writeFileSync(join(d, 'rule.md'), 'other\n'));
+	save(hidden); hidden.run('revert', '--no-edit', 'HEAD'); writeFileSync(join(hidden.dir, 'inbox', 'z.md'), 'z\n'); save(hidden);
+	refused(hidden, /only add new note files/, 'origin', 'HEAD:main');
+	const forced = work(d => writeFileSync(join(d, 'inbox', 'f.md'), 'f\n'));
+	forced.run('checkout', '-q', '--orphan', 'fresh'); save(forced);
+	refused(forced, /force push/, '--force', 'origin', 'HEAD:main');
+
+	// A repository that is not listed stays closed, and the job cannot name one in a variable.
+	const other = work(d => writeFileSync(join(d, 'inbox', 'n.md'), 'n\n'));
+	save(other);
+	const r = spawnSync('git', ['-C', other.dir, 'push', plain, 'HEAD:lesson/one'], { env: { ...e, CELL_CONFIG_REPOS: '[{"address":"acme/plain","pushes":{"branches":["lesson/"]}}]' }, encoding: 'utf8' });
+	assert.match(r.stderr, /somewhere other than/);
+	await job.finish();
 });

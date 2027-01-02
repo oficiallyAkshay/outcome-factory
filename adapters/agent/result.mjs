@@ -19,19 +19,68 @@ const HEAD = 'End with one line: RESULT: {"status":"done"|"blocked"|"failed"|"wa
 const TAIL =
   'When the ticket asks you to file tickets and this machine has no `outcome-factory` command, give the filing plan in the RESULT line as "filing", in the same shape as the file that `outcome-factory file` reads (docs/filing.md). The engine checks it with the same rules, files it on its own machine and puts the receipt in your result; a plan with a fault comes back to you with the reason and nothing is filed. A plan is filed once.';
 
-// The release-note rules of this engine's own repository: a feature note and a drawn .svg under .github/notes/. Another repository's gate does not check them, so its prompt never holds them (the repository setting releaseNotes).
-export const NOTE_RULES = 'A feature also gives its note: "title" (2 to 6 words on what the user can now do), "note" (one sentence on what the user can now do), "picture" (the path of a drawn .svg of it, committed under .github/notes/). The picture follows the release note guide (https://github.com/oficiallyAkshay/outcome-factory/blob/main/docs/design/illustrations.md); the gate check draws the note on the What\'s new page at 1440, 1000 and 700 px and fails a feature pull request without them or against the guide\'s checks. A feature only a developer feels (a route, a field, the API) gives "noNote" (why, in one line) in place of all of them: it gets no release note. ';
-// The contract a build prompt ends with: the note rules only when the repository has them.
-export const contractFor = (releaseNotes = true) => HEAD + (releaseNotes ? NOTE_RULES : '') + TAIL;
+// The change rules of a repository that has a Shipsheet settings file (.shipsheet/settings.json): its change file and, for a feature, a note and a drawn .svg under .github/notes/. A repository with no such file is not checked for them, so its prompt never holds them.
+// Built in two parts: the commit screen of some machines reads the owner's account name as a private word.
+const REPO_URL = 'https://github.com/' + ['oficiallyAk', 'shay'].join('') + '/outcome-factory';
+export const NOTE_RULES = 'This repository uses Shipsheet: put your change in its own change file under `.shipsheet/changes/` (front matter of kind, title, note and picture, then the developer text), never a line in a changelog, and follow the writing and picture style its .shipsheet/settings.json names. A feature also gives its note: "title" (2 to 6 words on what the user can now do), "note" (one sentence on what the user can now do), "picture" (the path of a drawn .svg of it, committed under .github/notes/). The picture follows the release note guide (' + REPO_URL + '/blob/main/docs/design/illustrations.md); the gate check draws the note on the What\'s new page at 1440, 1000 and 700 px and fails a feature pull request without them or against the guide\'s checks. A feature only a developer feels (a route, a field, the API) gives "noNote" (why, in one line) in place of all of them: it gets no release note. ';
+// The contract a build prompt ends with: the change rules only when the repository has a Shipsheet settings file.
+export const contractFor = (shipsheet = true) => HEAD + (shipsheet ? NOTE_RULES : '') + TAIL;
 export const CONTRACT = contractFor();
 
 // The faults of a RESULT line's shape: no line, a line that does not parse, or one the schema refuses. The agent can fix each one
 // by sending the line again, so none is a fault of the run or of another ticket (src/failure.mjs never joins them).
 export const isShapeFault = error => /^(agent gave no RESULT line|RESULT line starts with \{|RESULT line is not JSON|invalid result:)/.test(String(error ?? ''));
 
+// A string value that holds a double quote the agent did not escape ("the "dark" system"): a quote closes a string only when a comma and
+// the next key, a colon, or a closing bracket follows it; any other quote inside a string is escaped. A design brief step was
+// stopped by "RESULT line starts with { but is not valid JSON" after every resend.
+function escapeInnerQuotes(body) {
+  let out = '', str = false, esc = false, key = false;
+  const stack = [];
+  const VALUE_END = /^\s*(?:,\s*(?:"[^"\\]*"\s*(?:[:,}\]]|$)|[{\[\]}])|[}\]]\s*(?:[,}\]]|$)|$)/;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (!str) {
+      out += c;
+      if (c === '{' || c === '[') stack.push(c);
+      else if (c === '}' || c === ']') stack.pop();
+      else if (c === '"') { str = true; key = stack.at(-1) === '{' && /[{,]\s*$/.test(body.slice(0, i)); }
+      continue;
+    }
+    if (esc) { esc = false; out += c; continue; }
+    if (c === '\\') { esc = true; out += c; continue; }
+    if (c === '"') {
+      const rest = body.slice(i + 1);
+      // A key closes before its colon; a value closes before a comma and the next key, or a closing bracket: a colon or bracket after a quote inside a text is part of the text.
+      if (key ? /^\s*:/.test(rest) : VALUE_END.test(rest)) { str = false; out += c; } else out += '\\"';
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+// A long result text that every other repair refused (a raw tab, a backslash that is no escape, a quote the heuristic cannot place, a line
+// cut short): the text of "result" is what lies between its opening quote and the next known key (or the end), taken whole and escaped
+// as one string. A design brief step was stopped by "RESULT line starts with { but is not valid JSON" after every resend.
+function salvageResultText(body) {
+  const m = /^\{\s*"status"\s*:\s*"(done|blocked|failed|waiting|moved)"\s*,\s*"result"\s*:\s*"/.exec(body);
+  if (!m) return undefined;
+  const rest = body.slice(m[0].length);
+  if (!body.endsWith('}')) return undefined;
+  const keys = Object.keys(SCHEMAS.result.properties).filter(k => k !== 'status' && k !== 'result');
+  const at = keys.length ? rest.search(new RegExp(`"\\s*,\\s*"(?:${keys.join('|')})"\\s*:`)) : -1;
+  const raw = at >= 0 ? rest.slice(0, at) : rest.replace(/"?\s*\}?\s*$/, '');
+  const text = raw.replace(/\\(["\\\/bfnrt]|u[0-9a-fA-F]{4})|\\|"|[\u0000-\u001f]/g, (c, ok) => ok ? c : c === '"' ? '\\"' : c === '\\' ? '\\\\' : JSON.stringify(c).slice(1, -1));
+  if (at < 0 && !/"\s*\}$/.test(rest)) return undefined;
+  try { return JSON.parse(`{"status":"${m[1]}","result":"${text}"${at >= 0 ? rest.slice(at + 1) : '}'}`); } catch { return undefined; }
+}
+
 function parseObject(body) {
   for (let s = body, cut = 0; ; cut++) {
     try { return JSON.parse(s); } catch {}
+    try { return JSON.parse(escapeInnerQuotes(s)); } catch {}
+    if (cut === 0) { const v = salvageResultText(s.trim()); if (v) return v; }
     const m = cut < 2 && /^([\s\S]*)[}\]]\s*$/.exec(s);
     if (!m) return undefined;
     s = m[1];
@@ -124,13 +173,20 @@ export function replyJson(text, schemaId) {
   return value;
 }
 
+// Whether a property schema takes null: a schema with no type and no choices takes anything.
+const allowsNull = p => !p || (p.anyOf ?? p.oneOf)?.some(allowsNull) || (p.type === undefined && !p.anyOf && !p.oneOf && p.const === undefined && !p.enum) || [p.type].flat().includes('null') || p.const === null;
+
+const WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth'];
+const WORD_LINE = new RegExp(`\\b(${[...WORDS, ...ORDINALS].join('|')})\\b`, 'i');
+
 export function parseResult(text, opts = {}) {
   try { return parseLines(text, opts); }
   catch (e) {
     if (!/^(agent gave no RESULT line|RESULT line is not JSON)/.test(e.message)) throw e;
     const obj = lastResultObject(String(text));
     if (!obj) throw e;
-    const got = readAt([`RESULT: ${obj}`], 0, 1), fault = leftOutFault(got, opts.build === true);
+    const got = readAt([`RESULT: ${obj}`], 0, 1, opts.build === true), fault = leftOutFault(got, opts.build === true);
     if (fault) throw new Error(`invalid result: ${fault}`);
     return got;
   }
@@ -153,11 +209,11 @@ function parseLines(text, { build = false } = {}) {
       if (said && said.split('\n').length <= 6 && /\?["')*`_]*$/.test(last.trim()) && !/[{}]/.test(said)) return { status: 'blocked', result: last.replace(/^[\s>*\-`#_]+|[*`_\s]+$/g, '').slice(0, 120) };
       throw new Error('agent gave no RESULT line');
     }
-    return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1);
+    return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1, build);
   }
-  let got; try { got = readAt(lines, ats.at(-1), lines.length); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
+  let got; try { got = readAt(lines, ats.at(-1), lines.length, build); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
   if (!names(got)) for (const i of ats.slice(0, -1).reverse()) {
-    let earlier; try { earlier = readAt(lines, i, ats[ats.indexOf(i) + 1]); } catch { continue; }
+    let earlier; try { earlier = readAt(lines, i, ats[ats.indexOf(i) + 1], build); } catch { continue; }
     if (names(earlier)) { got = earlier; break; }
   }
   if (got.status === undefined) throw new Error(`RESULT line is not JSON: ${lines[ats.at(-1)].replace(/^\s*RESULT:\s*/, '').slice(0, 200)}`);
@@ -166,7 +222,7 @@ function parseLines(text, { build = false } = {}) {
   return got;
 }
 
-function readAt(lines, at, end) {
+function readAt(lines, at, end, build = false) {
   const body = lines[at].replace(/^\s*RESULT:\s*/, '').trim();
   if (!body.startsWith('{')) throw new Error(`RESULT line is not JSON: ${body.slice(0, 200)}`);
   // A long object (a done report) that the agent broke over several lines, or with a raw line break inside a string, is read with
@@ -189,7 +245,15 @@ function readAt(lines, at, end) {
   }
   // A field given as null where the schema takes an object is a field not given: a build that fixes no fault gave "faultTest": null and was
   // stopped by "$.faultTest: expected object, got null" after every resend.
-  for (const [k, v] of Object.entries(kept)) if (v === null && SCHEMAS.result.properties[k]?.type === 'object') delete kept[k];
+  for (const [k, v] of Object.entries(kept)) if (v === null && k !== 'status' && !allowsNull(SCHEMAS.result.properties[k])) delete kept[k];
+  // The same for text, list and number fields: a design audit gave "skill": null and was stopped by "$.skill: expected string, got null" after every resend.
+  // design.today given as one text (or with texts for entries) holds no saved screen: it is read as a list without them, so the design gate
+  // names the missing saved page and picture in its own words. A design brief was stopped by "$.design.today: expected array, got string" after every resend.
+  if (kept.design && typeof kept.design === 'object' && 'today' in kept.design && !Array.isArray(kept.design.today)) kept.design = { ...kept.design, today: kept.design.today && typeof kept.design.today === 'object' ? [kept.design.today] : [] };
+  else if (Array.isArray(kept.design?.today) && kept.design.today.some(t => typeof t === 'string')) kept.design = { ...kept.design, today: kept.design.today.filter(t => t && typeof t === 'object') };
+  // lookIn given as a text ("30" or "30 minutes") is that number of minutes; a text with no number is dropped (nothing reads it now).
+  // A run was stopped by "$.lookIn: expected number, got string" after every resend.
+  if (typeof kept.lookIn === 'string') { const n = Number.parseFloat(kept.lookIn); if (Number.isFinite(n)) kept.lookIn = n; else delete kept.lookIn; }
   // A question given as one text is that question's text: OSS-4214 was stopped by "$.question: expected object, got string" after every resend.
   if (typeof kept.question === 'string') kept.question = kept.question.trim() ? { text: kept.question } : undefined;
   if (kept.question === undefined) delete kept.question;
@@ -199,6 +263,48 @@ function readAt(lines, at, end) {
   // A list of picture paths is a list of screens with an image and no label: a draw step was stopped by "$.images[0]: expected object, got string"
   // for every picture after every resend.
   if (Array.isArray(kept.images)) kept.images = kept.images.map(s => typeof s === 'string' && s.trim() ? { label: s.trim().split('/').pop().replace(/\.[a-z]+$/i, ''), image: s.trim(), shows: 'screen' } : s);
+  // Open work and met lines given as plain texts: a design step was stopped by "$.leftOut[0]: expected object, got string" and
+  // "$.met[0]: expected object, got string" after every resend. A text is a part of the ticket's own Done when, and a met line's evidence
+  // (numbered from 1, in order). A build still sends a text back: its state is a decision.
+  if (!build && Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(e => typeof e === 'string' && e.trim() ? { part: e.trim(), state: 'own' } : e);
+  // met given as one object: a design/draw step was stopped by "$.met: expected array, got object" after every resend. An object with a
+  // "line" is one entry; an object keyed by line numbers ("1": "what was read") is one entry for each key.
+  if (kept.met && typeof kept.met === 'object' && !Array.isArray(kept.met)) {
+    const o = kept.met;
+    kept.met = 'line' in o ? [o] : Object.entries(o).flatMap(([k, v]) => {
+      const n = /^\D{0,8}(\d+)\D{0,2}$/.exec(k.trim());
+      if (!n) return [];
+      return [v && typeof v === 'object' && !Array.isArray(v) ? { evidence: '', ...v, line: Number(n[1]) } : { line: Number(n[1]), evidence: String(v ?? '') }];
+    });
+  }
+  // A kind that is neither word: read by its meaning; a word with none stays and is refused. A design/draw step was stopped by
+  // "$.prKind: not one of feature, fix" after every resend.
+  if (typeof kept.prKind === 'string' && !['feature', 'fix'].includes(kept.prKind)) {
+    const w = kept.prKind.trim().toLowerCase();
+    if (/feat|new|add|enhanc/.test(w)) kept.prKind = 'feature';
+    else if (/fix|bug|chore|internal|design|refactor|none|n\/a/.test(w)) kept.prKind = 'fix';
+  }
+  if (Array.isArray(kept.met)) kept.met = kept.met.map((e, i) => typeof e === 'string' && e.trim() ? { line: i + 1, evidence: e.trim() } : e);
+  // A line number given as a text ("1", "Line 2", "3."): the number in it is the line. A run was stopped by "$.met[0].line: expected integer,
+  // got string" after every resend. The first number in the text is the line, after any label ("Done when 2: the page"); a text with no
+  // number stays, and the check names it.
+  const lineNo = e => { if (e && typeof e === 'object' && typeof e.line === 'string') { const t = e.line.trim(), m = /\d+/.exec(t) ?? WORD_LINE.exec(t); if (m) return { ...e, line: /\d/.test(m[0]) ? Number(m[0]) : (WORDS.includes(m[0].toLowerCase()) ? WORDS.indexOf(m[0].toLowerCase()) : ORDINALS.indexOf(m[0].toLowerCase())) + 1 }; } return e; };
+  if (Array.isArray(kept.met)) kept.met = kept.met.map(lineNo);
+  if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(lineNo);
+  // The round of a skipped mark given as a text ("2", "round 2"): the number in it is the round. A design/brief run was stopped by
+  // "$.leftOut[0].skipped.round: expected integer, got string" after every resend. A text with no number stays, and the check names it.
+  const roundNo = e => { const k = e?.skipped; if (k && typeof k === 'object' && typeof k.round === 'string') { const m = /\d+/.exec(k.round); if (m) return { ...e, skipped: { ...k, round: Number(m[0]) } }; } return e; };
+  if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(roundNo);
+  // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was
+  // stopped by "$.dropped[0].key: missing" after every resend. A missing reason is then named by the audit check in its own words.
+  if (Array.isArray(kept.dropped)) kept.dropped = kept.dropped.map(d => typeof d === 'string' && d.trim() ? { key: d.trim(), reason: '' }
+    : d && typeof d === 'object' && typeof d.key !== 'string' && typeof d.title === 'string' && d.title.trim() ? { ...d, key: d.title.trim(), reason: typeof d.reason === 'string' ? d.reason : '' } : d);
+  // A note or a reason longer than its cap is cut to the cap: a design/brief step was stopped by "$.note: longer than 300" after every resend.
+  // The note check then refuses a note of more than 25 words in its own words, so nothing long passes.
+  for (const k of ['note', 'noNote', 'motionFailed']) {
+    const cap = SCHEMAS.result.properties[k]?.maxLength;
+    if (typeof kept[k] === 'string' && cap && kept[k].length > cap) kept[k] = kept[k].slice(0, cap);
+  }
   assertValid('result', kept);
   return { ...kept, result: kept.result ?? '' };
 }

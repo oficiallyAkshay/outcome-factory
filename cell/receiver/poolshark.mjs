@@ -10,7 +10,7 @@ export const REGISTRY = 'https://registry.npmjs.org/poolshark';
 const NPM_MS = 60_000;
 const CHECK_MS = 30_000;
 
-async function install({ version, dir, get, env, run }) {
+export async function install({ version, dir, get, env, run }) {
 	const { dist } = await get(`${REGISTRY}/${version}`, async r => r.status === 404 ? {} : r.json());
 	if (!dist) throw new Error('npm does not have it');
 	if (!/^sha512-/.test(dist.integrity ?? '')) throw new Error('npm gives no sha512 for it');

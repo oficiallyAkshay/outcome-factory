@@ -330,7 +330,13 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       let lostHead = saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean);
       // The commit may still lie in the repository on no branch (a merged pull request deletes its branch on both sides): then it is not lost.
       // Its change already in main is landed work; else it comes back as the branch, or is kept under refs/parted/ beside a branch that holds other work.
-      const kept = lostHead ? await sha(saved.head) : null;
+      // A merged pull request or a squash of the branch leaves the commit on the remote with no branch (this clone, or a job's checkout, never
+      // held it): the remote is asked for it by its id once before the work is called lost. A remote that refuses the id changes nothing.
+      let kept = lostHead ? await sha(saved.head) : null;
+      if (lostHead && !kept && /^[0-9a-f]{40}$/i.test(String(saved.head)) && await ok(git('remote', 'get-url', remote))) {
+        await net('fetch', '--quiet', remote, String(saved.head)).catch(() => {});
+        kept = await sha(saved.head);
+      }
       if (kept) {
         const landed = !String(await git('cherry', start, kept).catch(() => '+')).split('\n').some(l => l.startsWith('+'));
         if (!landed && !mine) { await git('update-ref', `refs/heads/${b}`, kept); mine = kept; }

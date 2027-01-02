@@ -53,7 +53,7 @@ test('with every slot of the machine in use, a due command proof is read at once
   assert.equal(w.db.checkIns('G', 1)[0].value, 9, 'the value the command printed is stored');
   assert.equal(w.db.checkIns('G', 2)[0].value, 1);
   assert.equal(w.db.lines('G')[0].state, 'met', 'it counts as a scheduled check: 9 meets "at least 3"');
-  assert.deepEqual(dueProofs(w.db), [], 'the check ended');
+  assert.deepEqual(dueProofs(w.db).map(d => d.lines), [[]], 'only the ask for what the lines wait on is left, for a run that waits for a slot');
   assert.deepEqual(w.calls, [], 'no agent session');
 });
 

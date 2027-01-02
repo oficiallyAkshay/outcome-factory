@@ -1,0 +1,1 @@
+A RESULT line that gives a kind other than feature or fix, or gives the met list as one object, is now read instead of sent back, so a design step no longer stops on the wrong shape after every resend.

@@ -56,6 +56,7 @@ function resolveAdapterPaths(a = {}, base) {
 // controller refuses it.
 import { currentDesign } from './design-gate.mjs';
 const DESIGN_FILE = fileURLToPath(new URL('../template/runbooks/design.json', import.meta.url));
+const AUDIT_FILE = fileURLToPath(new URL('../template/runbooks/audit.json', import.meta.url));
 const TEMPLATE_DIR = fileURLToPath(new URL('../template/', import.meta.url));
 function readDir(dir, schema, job, taken = {}) {
   const out = Object.create(null); // an id `constructor` is no runbook
@@ -111,6 +112,14 @@ export function loadConfig(file, { job = false } = {}) {
       for (const s of runbooks.design.steps) if (s.kind === 'agent' && s.index) s.index = join(TEMPLATE_DIR, s.index);
     } catch (e) { if (!job) throw e; console.error(`skipping the shipped design runbook: ${e.message}`); }
   }
+  // The audit method (template/runbooks/audit.json): a board whose runbooks folder holds no valid audit still runs it, from the engine's
+  // own copy and its own index file. A board's own audit.json wins.
+  if (!runbooks.audit) {
+    try {
+      runbooks.audit = assertValid('runbook', JSON.parse(readFileSync(AUDIT_FILE, 'utf8')));
+      for (const s of runbooks.audit.steps) if (s.kind === 'agent' && s.index) s.index = join(TEMPLATE_DIR, s.index);
+    } catch (e) { if (!job) throw e; console.error(`skipping the shipped audit runbook: ${e.message}`); }
+  }
   // The design job's quick check is the build job's, until the design runbook names its own.
   const quick = rb => rb?.steps.find(s => s.run === 'repo.check');
   const own = quick(runbooks.design), shared = quick(runbooks.build);
@@ -148,6 +157,16 @@ export function loadConfig(file, { job = false } = {}) {
 // The validated config text, saved under its content hash beside the config file (so relative paths mean the same).
 // A job loads this copy, never the live file: an edit that is half done, or one the engine has not accepted, cannot
 // fail or change a job.
+// The store a config file names, read with no check of the rest of the file: a read-only command (`questions check presses`) needs only the
+// path, so a lane written in an older or newer shape never stops it. Returns null when the file holds no readable JSON.
+export function storePathOf(file) {
+  const path = resolve(file);
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    return join(dirname(path), typeof raw?.db === 'string' ? raw.db : 'state/work.db');
+  } catch { return null; }
+}
+
 export function pinConfig(file, text) {
   const base = dirname(resolve(file));
   const hash = createHash('sha256').update(text).digest('hex').slice(0, 16);

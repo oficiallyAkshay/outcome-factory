@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.22.0",
+    "version": "0.27.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -84,7 +84,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, not_in_tracker (a new ticket while an outside tracker is connected), no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), not_an_outcome (a proof sent to a work ticket; details names the outcome ticket to use), cycle, crossing (a link between tickets of two outcomes; details.link is the outcome link to use), layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), proof_refused (a proof save the filing check refuses; details holds the faults), no_by (a proof save with no by), no_reason, reason_long, no_proof (a line marked met by hand with no reason, 400), owner_only (a loosening of a proof from anyone but the owner, 403), build_session (a change of the live cell limits, lane slots, machine total or job runner setting from a build's own session, 403), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, not_in_tracker (a new ticket while an outside tracker is connected), no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), not_an_outcome (a proof sent to a work ticket; details names the outcome ticket to use), cycle, crossing (a link between tickets of two outcomes; details.link is the outcome link to use), save_refused (a save that found the write lock held for 700 ms; the old value is kept, send it again), lane_order_refused (a lane order save the engine refuses; details holds problems and the stored order), layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), proof_refused (a proof save the filing check refuses; details holds the faults), no_by (a proof save with no by), no_reason, reason_long, no_proof (a line marked met by hand with no reason, 400), owner_only (a loosening of a proof from anyone but the owner, 403), build_session (a change of the live cell limits, lane slots, machine total or job runner setting from a build's own session, 403), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them."
@@ -117,8 +117,8 @@
           "mark": {"type": ["object", "null"], "description": "The proof state the engine last gave the line and acts on: { state (locked, waiting or met), reason, since, from, lock }. Null until the engine first marks a proof line."}
         }
       },
-      "LineProof": {"description": "A Done-when line as GET /api/tickets/{id} gives it: the Line fields and its proof in one shape. A line with no proof gives proof null, typedProof null and parents from its After row.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "required": ["proof", "typedProof", "nextCheck", "parents", "locked", "waitsFor"], "properties": {"nextCheck": {"type": ["integer", "null"], "description": "When the line is next checked (ms since the epoch): its proof's typedProof.next.at, by the proof scheduler's own rule; a line with no proof gives the next look of a line at wait. Null for a met line, a locked line (a judged-text proof on a clock faster than a day, while a build ticket under the line is open: src/proof-typed.mjs locksReads), an event proof (checked when its event comes) and a line with no look due."}, "locked": {"type": "boolean", "description": "True only while a build ticket under the line is open and the proof is a judged-text proof on a clock faster than a day: it is not read meanwhile, because each read pays for an agent. Every other proof is read and counted through open tickets, and a met one waits at the close gate until no ticket is open and one good check-in came after the last merge."}, "waitsFor": {"type": "integer", "minimum": 0, "description": "The count of open build tickets under the line, which hold its close; 0 when none is open."}, "parents": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the lines its After row names; [] for none or a refused row."}, "typedProof": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/TypedProofView"}], "description": "The line's typed proof with its state, lock, check-ins and edits; null for a line with no typed proof."}, "reason": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["code", "text"], "properties": { "code": { "type": "string", "enum": ["not-filed", "watching", "stream-off"] }, "stream": { "type": "string", "description": "The id of the work stream that is off (stream-off only)." }, "text": { "type": "string" } } }], "description": "Why nothing of the line runs (src/filing-check.mjs): not-filed when no session ticket serves it; watching for a watched line (its proof has a source and every other line is met or the proof has watchOnly), read as \"Watching: <what>, next look <time>\"; stream-off when the outcome's work stream is off (every line then carries it) or every open ticket of the line sits in a work stream that is off. Null when neither holds." }}}]},
-      "ListLine": {"description": "A Done-when line as GET /api/tickets gives it: the Line fields and, for a line with a proof, what its card draws, as GET /api/tickets/{id} gives it, with the newest 7 check-ins.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "properties": {"nextCheck": {"type": ["integer", "null"], "description": "As LineProof.nextCheck."}, "typedProof": {"$ref": "#/components/schemas/TypedProofView"}}}]},
+      "LineProof": {"description": "A Done-when line as GET /api/tickets/{id} gives it: the Line fields and its proof in one shape. A line with no proof gives proof null, typedProof null and parents from its After row.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "required": ["proof", "typedProof", "nextCheck", "parents", "locked", "waitsFor"], "properties": {"nextLook": {"type": ["integer", "null"], "description": "On a line of an open outcome: when its outcome review next looks at the line (ms), never before 10 minutes after the line's own last ticket closed. Null for a met line, a line with an open ticket, a line with no look planned, and while the outcome is held. New in API 0.24.0."}, "nextLookWhy": {"type": ["string", "null"], "description": "Why that later look waits: the one plain sentence the outcome review gave with gapNext. Null when the line has no look planned, the look has no reason (the first look after a close), and while the outcome is held. New in API 0.25.0."}, "nextCheck": {"type": ["integer", "null"], "description": "When the line is next checked (ms since the epoch): its proof's typedProof.next.at, by the proof scheduler's own rule; a line with no proof gives the next look of a line at wait. Null for a met line, a locked line (a judged-text proof on a clock faster than a day, while a build ticket under the line is open: src/proof-typed.mjs locksReads), an event proof (checked when its event comes) and a line with no look due."}, "locked": {"type": "boolean", "description": "True only while a build ticket under the line is open and the proof is a judged-text proof on a clock faster than a day: it is not read meanwhile, because each read pays for an agent. Every other proof is read and counted through open tickets, and a met one waits at the close gate until no ticket is open and one good check-in came after the last merge."}, "waitsFor": {"type": "integer", "minimum": 0, "description": "The count of open build tickets under the line, which hold its close; 0 when none is open."}, "parents": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the lines its After row names; [] for none or a refused row."}, "held": {"type": "string", "description": "Only on a line with no proof that is open, not removed and not settled, on an open outcome: why nothing of it runs, such as \"needs refiling: line 2 has no proof\". No ticket that serves it and no review of its outcome starts until the line gets a proof (src/legacy-hold.mjs)."}, "typedProof": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/TypedProofView"}], "description": "The line's typed proof with its state, lock, check-ins and edits; null for a line with no typed proof."}, "reason": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["code", "text"], "properties": { "code": { "type": "string", "enum": ["not-filed", "watching", "stream-off"] }, "stream": { "type": "string", "description": "The id of the work stream that is off (stream-off only)." }, "text": { "type": "string" } } }], "description": "Why nothing of the line runs (src/filing-check.mjs): not-filed when no session ticket serves it; watching for a watched line (its proof has a source and every other line is met or the proof has watchOnly), read as \"Watching: <what>, next look <time>\"; stream-off when the outcome's work stream is off (every line then carries it) or every open ticket of the line sits in a work stream that is off. Null when neither holds." }}}]},
+      "ListLine": {"description": "A Done-when line as GET /api/tickets gives it: the Line fields and, for a line with a proof, what its card draws, as GET /api/tickets/{id} gives it, with the newest 7 check-ins.", "allOf": [{"$ref": "#/components/schemas/Line"}, {"type": "object", "properties": {"nextLook": {"type": ["integer", "null"], "description": "On a line of an open outcome: when its outcome review next looks at the line (ms), never before 10 minutes after the line's own last ticket closed. Null for a met line, a line with an open ticket, a line with no look planned, and while the outcome is held. New in API 0.24.0."}, "nextLookWhy": {"type": ["string", "null"], "description": "Why that later look waits: the one plain sentence the outcome review gave with gapNext. Null when the line has no look planned, the look has no reason (the first look after a close), and while the outcome is held. New in API 0.25.0."},"nextCheck": {"type": ["integer", "null"], "description": "As LineProof.nextCheck."}, "typedProof": {"$ref": "#/components/schemas/TypedProofView"}}}]},
       "NextCheck": {"description": "A proof line's next check (src/proof-schedule.mjs nextCheckOf), the same in GET /api/tickets and GET /api/tickets/{id}.", "type": "object", "required": ["kind", "at"], "properties": {"kind": {"type": "string", "enum": ["running", "due", "clock", "daily", "event"], "description": "running: its outcome's check holds the line now; due: due now, waiting for its outcome's check; clock: at its next clock time; daily: an event that cannot come again, a day after the last check; event: when its event comes."}, "at": {"type": ["integer", "null"], "description": "ms since the epoch: when the running check was taken, when it fell due (else now), its next clock time, or a day after the last check; null for kind event."}, "event": {"type": "string", "enum": ["ticket-done", "pr-merged", "ci-finished", "release-published", "run-ended", "report-landed", "proof-met"], "description": "The event an event proof waits for."}, "line": {"type": "string", "description": "The line a proof-met event names."}, "manual": {"type": "boolean", "description": "True when the check running is one the owner asked for (POST /api/tickets/{id}/lines/{line}/check): its check-in never counts."}, "phase": {"type": "string", "enum": ["queued", "running", "held"], "description": "kind running only: queued (no run yet), held (the engine could not start it) or running."}, "started": {"type": "integer", "description": "phase running only: when its run began (ms since the epoch)."}, "holds": {"type": "string", "description": "phase held only: what holds the check."}}},
       "Pick": {"description": "The owner's answer that settled a met line: the ticket and round, whose question is in that ticket's entries.", "type": "object", "required": ["ticket", "round", "at"], "properties": {"ticket": {"type": "string"}, "round": {"type": "integer"}, "at": {"type": ["integer", "null"], "description": "When he answered (ms since the epoch)."}}},
       "TypedProofView": {"description": "A line's typed proof as the engine judges it now (src/proof-typed.mjs typedView).", "type": "object", "required": ["proof", "state", "reason", "lock", "checkIns", "edits", "next"], "properties": {"next": {"anyOf": [{"type": "null"}, {"$ref": "#/components/schemas/NextCheck"}], "description": "The next check by the proof scheduler's own rule (src/proof-schedule.mjs nextCheckOf); null for a met proof, and for a locked one (not read while a build ticket is open)."}, "proof": {"type": "object", "description": "The typed proof: { target, window, trigger, source, readOn, measure?, watchOnly?, kind?, items? } (docs/api.md, Typed proof)."}, "state": {"type": "string", "enum": ["locked", "waiting", "met"], "description": "Read from the engine's live count: locked while a build ticket under the line is open and the proof is not read meanwhile, met when the count or a review met it, else waiting."}, "waitsOn": {"anyOf": [{"type": "null"}, {"type": "string", "enum": ["first-check", "target", "window", "tickets", "last-check", "date"]}], "description": "What a waiting proof waits on: no value yet, a newest value that misses, a window not complete, open build tickets, one good check after the last merge, or a date in the line's words. Null unless waiting."}, "baseline": {"anyOf": [{"type": "null"}, {"type": "object", "required": ["value", "made", "beforeWork"], "properties": {"value": {"type": ["boolean", "number"]}, "made": {"type": "integer"}, "beforeWork": {"type": "boolean", "description": "Read before the first build ticket under the line was done, or none is done."}}}], "description": "The oldest value of the present source when there are 2 or more values, else null."}, "stalled": {"anyOf": [{"type": "null"}, {"type": "object", "required": ["since", "days"], "properties": {"since": {"type": "integer", "description": "When the present value was first read."}, "days": {"type": "integer"}}}], "description": "Waiting on its target with a value that has not moved for 14 days or more, over 2 value check-ins or more, else null. It files and asks nothing."}, "goalDate": {"type": ["integer", "null"], "description": "A date the line's own words hold (ms since the epoch), else null. A fact, never a state."}, "reason": {"type": ["string", "null"], "description": "Why it is in that state, as the count gives it."}, "lock": {"type": "object", "required": ["locked", "waitsFor"], "properties": {"locked": {"type": "boolean"}, "waitsFor": {"type": "integer", "minimum": 0, "description": "The count of open build tickets under the line."}}}, "checkIns": {"type": "array", "description": "Every stored check-in, oldest first; none is ever deleted.", "items": {"type": "object", "required": ["kind", "made", "counts"], "properties": {"kind": {"type": "string", "enum": ["value", "skipped", "unread"]}, "value": {"type": ["boolean", "number"], "description": "kind value only."}, "reason": {"type": "string", "description": "Why it was skipped or could not be read (kind skipped or unread)."}, "made": {"type": "integer", "description": "When its proof was made (ms since the epoch)."}, "source": {"type": "string"}, "manual": {"type": "boolean", "description": "True for a check-in the owner asked for (POST /api/tickets/{id}/lines/{line}/check): shown, never counted."}, "by": {"const": "owner", "description": "Present when the owner asked for a reading that counts (the check with count true)."}, "counts": {"type": "boolean", "description": "False for a check-in made at or before the count restarted (after a source change or a met line opened again), and for a manual one."}, "items": {"type": "array", "maxItems": 50, "description": "kind value only: the named things behind the value (the proof's items). GET /api/tickets keeps them only on the newest check-in that has them.", "items": {"type": "object", "required": ["name", "ok"], "properties": {"name": {"type": "string", "maxLength": 120}, "ok": {"type": "boolean"}, "url": {"type": "string"}}}}, "itemsCut": {"type": "integer", "description": "How many items were left out."}}}}, "edits": {"type": "array", "description": "Each edit of the proof, oldest first; a first proof is no edit.", "items": {"type": "object", "required": ["by", "at", "changes"], "properties": {"by": {"type": "string", "description": "owner, or an agent's name."}, "at": {"type": "integer"}, "changes": {"type": "array", "items": {"type": "object", "required": ["field", "from", "to"], "properties": {"field": {"type": "string"}, "from": {}, "to": {}}}}}}}}},
@@ -344,6 +344,15 @@
             "properties": {
               "job": { "type": "string", "enum": ["proof-check", "review"] },
               "place": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "nextReview": {
+            "type": ["object", "null"],
+            "required": ["at", "why"],
+            "description": "On an open outcome of the list or of its own read: when its outcome review looks next because of the clock. at is a time in ms, and a time that is past is due. why is watch (a line at wait has its next look) or finished (the tickets of a proof line are closed and it is not met: the look comes 10 minutes after the last close). Null when no time is set, while other tickets block the outcome, and while its work stream is off.",
+            "properties": {
+              "at": { "type": "integer" },
+              "why": { "type": "string", "enum": ["watch", "finished"] }
             }
           },
           "heldBy": {
@@ -1463,7 +1472,7 @@
               "type": "string",
               "enum": ["short"]
             },
-            "description": "`short` gives each closed ticket (stage done or stopped) as a short row (ShortTicket). Every ticket stays in the list."
+            "description": "`short` gives each closed ticket (stage done or stopped) that sits under another and has none under it as a short row (ShortTicket); a closed ticket with tickets under it, or under none, stays whole. Every ticket stays in the list."
           }
         ],
         "responses": {
@@ -2900,6 +2909,24 @@
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "place": { "type": "string", "enum": ["needs", "graph", "sheet"], "description": "Where the press was made: the Needs page, the graph or the answer sheet." }, "planted": { "type": "boolean", "description": "True for the engine's own hourly test press." } } } } } },
         "responses": {
           "200": { "description": "The check. press is the number the end call names.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "press"], "properties": { "ok": { "type": "boolean" }, "url": { "type": "string" }, "reason": { "type": "string" }, "press": { "type": "integer" } } } } } }
+        }
+      }
+    },
+    "/api/chat-opens": {
+      "get": {
+        "summary": "The count `questions check chat-opens` prints, read from the live store: the newest good chat presses in a row, and the lines `--why` prints (the last reset and the press behind it, each missing case, each bad press).",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "The count and its reasons.", "content": { "application/json": { "schema": { "type": "object", "required": ["count", "why"], "properties": { "count": { "type": "integer" }, "why": { "type": "array", "items": { "type": "string" } } } } } } }
+        }
+      }
+    },
+    "/api/presses": {
+      "get": {
+        "summary": "The press records of Open page as `questions check presses` reads them: the count of the newest presses in a row that loaded, the cases still missing and one row for each press, newest first.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "The report.", "content": { "application/json": { "schema": { "type": "object", "required": ["count", "missing", "rows"], "properties": { "count": { "type": "integer" }, "missing": { "type": "array", "items": { "type": "string" } }, "rows": { "type": "array", "items": { "type": "string" } } } } } } }
         }
       }
     },
@@ -4567,6 +4594,7 @@
             "done": { "type": "array", "items": { "type": "string" }, "description": "Its own Done-when lines." },
             "repo": { "type": "string", "description": "A key of adapters.repos." },
             "line": { "type": "integer", "minimum": 1, "description": "The outcome line it serves; 1 is the first." },
+            "lineKey": { "type": "string", "description": "The key of the line it serves. With `into`, the door refuses a ticket whose key names another line than its number, a key no line has, and a ticket whose title fits another line better, and names the line it fits." },
             "priority": { "description": "One of urgent, high, medium, low: any other value is refused with 422 and nothing is filed. Set in the write that makes the ticket. Any other value is refused and nothing is filed. A tracker with no priority files the ticket, and its receipt row says prioritySet false." },
             "blockers": { "type": "array", "items": { "type": "string" }, "description": "Keys of plan tickets, or ids of open tickets, it waits on." }
           } } },
@@ -4643,6 +4671,18 @@
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The work stream (lane) id." }],
         "responses": {
           "200": { "description": "The layout.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Layout" } } } },
+          "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/streams/{id}/layout-saved": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The work stream (lane) id." }],
+      "post": {
+        "summary": "The front process tells the engine that a reader thread confirmed a layout save of this work stream; the engine sends `layout` on its stream. Owner only.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "Told.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
@@ -4977,6 +5017,144 @@
         }
       }
     },
+    "/api/waiting": {
+      "get": {
+        "summary": "What each proof line that is not met waits on, from the kept answers of the waiting runs.",
+        "responses": {
+          "200": {
+            "description": "The lines, by \"<outcome>:<line>\". A line with no entry yet is still being worked out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "made",
+                    "lines"
+                  ],
+                  "properties": {
+                    "made": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "When the newest answer was kept (ms), or null when none is."
+                    },
+                    "lines": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "blocked",
+                          "rows"
+                        ],
+                        "properties": {
+                          "blocked": {
+                            "type": "boolean",
+                            "description": "No reading before the first row arrives can move the value."
+                          },
+                          "rows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "what",
+                                "url",
+                                "ticket",
+                                "line",
+                                "state",
+                                "expected",
+                                "exact",
+                                "resolves"
+                              ],
+                              "properties": {
+                                "what": {
+                                  "type": "string",
+                                  "description": "What the line waits on, in plain words."
+                                },
+                                "url": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "A GitHub address: the file that schedules or does it, a pull request or a release."
+                                },
+                                "ticket": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The open ticket it waits on."
+                                },
+                                "line": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ],
+                                  "description": "That ticket's Done-when line, when it is one."
+                                },
+                                "state": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The ticket's stage as a letter: r running, q waiting, n ready or new, d done, x stopped."
+                                },
+                                "expected": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ],
+                                  "description": "When it is due (ms). Worked out by the engine from a declared clock schedule when exact, else an estimate."
+                                },
+                                "exact": {
+                                  "type": "boolean"
+                                },
+                                "purpose": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "job": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "runsOn": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "schedule": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The schedule in words (\"every day 9:30 AM UTC\", \"every 2 hours\")."
+                                },
+                                "resolves": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "description": "The failing items of the last reading this row brings."
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/stats": {
       "get": {
         "summary": "Counts by stage, slots used per lane, claim-to-done times.",
@@ -4992,6 +5170,16 @@
                       "type": "object",
                       "additionalProperties": {
                         "type": "integer"
+                      }
+                    },
+                    "pull_requests": {
+                      "type": "object",
+                      "description": "Pull requests the engine opened and merged since the install began, each once, and how many are open now. Counts only. Stored by the stale pass, so left out until it has run once; open is left out unless the list of every repository has been read.",
+                      "required": ["opened", "merged"],
+                      "properties": {
+                        "opened": { "type": "integer" },
+                        "merged": { "type": "integer" },
+                        "open": { "type": "integer" }
                       }
                     },
                     "totals": {
@@ -5388,7 +5576,7 @@
                       },
                       "description": "Instead of the values: `reading: true` before the first answer, or `error`, a fixed sentence."
                     },
-                    "remote": {"type": "object", "description": "The machine that takes remote slots, when the config names a source for it (`meters.remote`). Instead of the values: `reading: true` before the first answer, or `error`, a fixed sentence.", "properties": {"name": {"type": "string", "description": "What the owner calls that machine, when its source says."}, "host": {"type": "object", "properties": {"cores": {"type": "number"}}}, "cpu": {"type": ["object", "null"], "properties": {"busy": {"type": "number"}}}, "load": {"type": "object", "properties": {"one": {"type": "number"}, "five": {"type": "number"}, "fifteen": {"type": "number"}}}, "memory": {"type": "object", "properties": {"total": {"type": "number"}, "free": {"type": "number"}}}, "disk": {"type": "object", "properties": {"total": {"type": "number"}, "free": {"type": "number"}}}, "thermal": {"type": "object", "properties": {"state": {"type": "string", "enum": ["hot", "cool"]}}}, "asOf": {"type": "number"}, "stale": {"type": "boolean"}, "reading": {"type": "boolean"}, "error": {"type": "string"}}},
+                    "remote": {"type": "object", "description": "The machine that takes remote slots, when the config names a source for it (`meters.remote`). Instead of the values: `reading: true` before the first answer, or `error`, a fixed sentence.", "properties": {"name": {"type": "string", "description": "What the owner calls that machine, when its source says."}, "host": {"type": "object", "properties": {"cores": {"type": "number"}}}, "cpu": {"type": ["object", "null"], "properties": {"busy": {"type": "number"}}}, "load": {"type": "object", "properties": {"one": {"type": "number"}, "five": {"type": "number"}, "fifteen": {"type": "number"}}}, "memory": {"type": "object", "properties": {"total": {"type": "number"}, "free": {"type": "number"}}}, "disk": {"type": "object", "properties": {"total": {"type": "number"}, "free": {"type": "number"}}}, "thermal": {"type": "object", "properties": {"state": {"type": "string", "enum": ["hot", "cool"]}, "since": {"type": "integer"}, "exact": {"type": "boolean", "description": "false: the change was not seen, so the state has held at least this long."}}}, "asOf": {"type": "number"}, "stale": {"type": "boolean"}, "reading": {"type": "boolean"}, "error": {"type": "string"}}},
                     "credit": {
                       "type": "object",
                       "properties": {

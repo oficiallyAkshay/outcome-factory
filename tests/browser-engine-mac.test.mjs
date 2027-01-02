@@ -2,9 +2,9 @@
 // the need of the ticket alone, the write block, the run's own name and the state folder of its record.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { open } from '../src/db.mjs';
 import { resolvePolicy } from '../src/policy.mjs';
 import { buildEngine } from '../src/engine.mjs';
@@ -12,7 +12,7 @@ import { decide } from '../src/write-block.mjs';
 import { createGate } from '../src/sign-in.mjs';
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
-import { lookAt, recordFile } from '../src/signed-in-browser.mjs';
+import { lookAt, recordFile, cleanupRun } from '../src/signed-in-browser.mjs';
 
 const BLOCK = '```browser\n{"apps":["shop"],"changes":[{"app":"shop","method":"POST","path":"/orders/*/note","times":1}]}\n```';
 const show = 'console.log("RESULT: " + JSON.stringify({status:"done",result:JSON.stringify({cdp:process.env.OF_BROWSER_CDP??null,err:process.env.OF_BROWSER_ERROR??null})}))';
@@ -24,8 +24,16 @@ async function engineMac(t) {
   const starts = [];
   const browser = { app: '/apps/Chrome', port: 9444, profileDir: join(root, 'profile'), apps: { shop: { address: 'https://shop.example.com' } } };
   const browserDeps = {
+    places: { dir: join(root, 'places') },
     startedEnv: async (_b, deps, opts) => { starts.push({ deps, opts }); return opts.need ? { OF_BROWSER_CDP: 'http://127.0.0.1:9444/key' } : {}; },
     lookAt: async () => ({}),
+    // a keeper that answers the end order: a run end with no answer writes no line
+    cleanupRun: async (b, info, o) => {
+      mkdirSync(dirname(recordFile(b)), { recursive: true });
+      writeFileSync(recordFile(b), JSON.stringify({ pid: process.pid, at: 1, used: 1, keeper: { control: 1, token: 'made-up' } }));
+      try { return await cleanupRun(b, info, { ...o, fetchImpl: async () => ({ ok: true, json: async () => ({ tabsLeft: 0, urls: [] }) }) }); }
+      finally { rmSync(recordFile(b), { force: true }); }
+    },
   };
   const cfg = { db: join(state, 'engine.db'), adapters: { agent: { preset: 'codex', cmd: process.execPath, args: ['-e', show], browser } }, runbooks: {}, workflows: {}, base: process.cwd(), policy: resolvePolicy({ recheckMinutes: 1 }) };
   const db = open(':memory:');
@@ -86,10 +94,15 @@ async function endThrough(t, urls) {
   const root = mkdtempSync(join(tmpdir(), 'of-end-once-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const browser = { app: '/apps/Chrome', port: 9445, profileDir: join(root, 'profile'), apps: { shop: { address: 'https://shop.example.com' } } };
-  writeFileSync(recordFile(browser), JSON.stringify({ pid: process.pid, at: 1, used: 1, keeper: { control: keeper.control, token: 'made-up' } }));
-  const ps = () => `C --user-data-dir=${join(root, 'worker')}`;
+  let ran = null; // the browser of the run: the stand-in start writes its record
+  const ps = () => `C --user-data-dir=${ran.profileDir}`;
   const browserDeps = {
-    startedEnv: async () => ({ OF_BROWSER_CDP: 'http://127.0.0.1:9445/key' }),
+    places: { dir: join(root, 'places') },
+    startedEnv: async b => {
+      ran = b;
+      writeFileSync(recordFile(b), JSON.stringify({ pid: process.pid, at: 1, used: 1, keeper: { control: keeper.control, token: 'made-up' } }));
+      return { OF_BROWSER_CDP: 'http://127.0.0.1:9445/key' };
+    },
     lookAt: (b, when, o) => lookAt(b, when, { ...o, deps: { ...o.deps, home: root, ps, quiet: async () => ({ quiet: true, why: 'ok' }) } }),
   };
   const state = join(root, 'state');

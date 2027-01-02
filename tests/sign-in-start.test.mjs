@@ -3,14 +3,16 @@
 // from the engine's timers. Stand-in app, made-up cookies and a fake clock only; the one server of the planted case is closed in the test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { liveSignIn, signInTasks, plantedSignOut, PLANT_NAME } from '../src/sign-in-live.mjs';
 import { periodic } from '../src/intake.mjs';
-import { SIGNOUTS_FILE } from '../src/sign-in.mjs';
+import { SIGNOUTS_FILE, importOrThrow } from '../src/sign-in.mjs';
+import { importCookies } from '../src/cookie-import.mjs';
+import { answer } from '../src/questions.mjs';
 
 const result = text => `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: 0, usage: {} })}\n`;
 const BODY = apps => (apps ? `Do the work.\n\`\`\`browser\n${JSON.stringify({ apps })}\n\`\`\`\n` : 'Do the work.');
@@ -122,4 +124,123 @@ test('a good import or a signed-in look clears the sign-in alarms an earlier fai
     await gate.start({ run: 'r1', step: { id: 'make' }, ticket: r.tickets[1] });
     assert.ok(!r.db.alarms().some(a => a.key === key), `${key} cleared`);
   }
+});
+
+// ---- a run that can still go to the other Mac is not asked about first ----
+test('with another Mac to try, a run that cannot be signed in here goes there and nobody is asked', async t => {
+  for (const [name, load, reimport] of [
+    ['signed out', async () => ({ status: 200, text: 'Sign in please' }), async () => {}],
+    ['a code page', async () => ({ status: 200, text: 'Enter the code we sent you' }), async () => {}],
+    ['no keychain', async () => ({ status: 200, text: 'Sign in please' }), async () => { throw Object.assign(new Error('no key'), { refused: true }); }],
+    ['a failed import', async () => ({ status: 200, text: 'Sign in please' }), async () => { throw new Error('the import did not finish'); }],
+  ]) {
+    const r = rig(t);
+    const signIn = liveSignIn({ db: r.db, browser: BROWSER, stateDir: r.dir, now: () => r.clock.t, load, reimport, google: null });
+    const away = new Error('to the other Mac');
+    const got = await Promise.all(r.tickets.map((tk, i) => signIn.start({ run: `r${i}`, step: { id: 'make' }, ticket: tk, elsewhere: () => away })));
+    assert.deepEqual(got, [away, away, away], name);
+    assert.equal(r.db.openQuestionIds().length, 0, `${name}: nobody is asked`);
+  }
+});
+
+test('with another Mac to try, a run that is signed in here, or repaired here, stays; with none left the one question is asked', async t => {
+  const r = rig(t);
+  const elsewhere = () => new Error('to the other Mac');
+  r.app.signedIn = true;
+  assert.equal(await r.signIn.start({ run: 'r0', step: { id: 'make' }, ticket: r.tickets[0], elsewhere }), null);
+  const fixed = rig(t);
+  const signIn = liveSignIn({ db: fixed.db, browser: BROWSER, stateDir: fixed.dir, now: () => fixed.clock.t, load: async () => ({ status: 200, text: fixed.app.signedIn ? 'MARK-IN' : 'Sign in please' }), reimport: async () => { fixed.app.signedIn = true; }, google: null });
+  assert.equal(await signIn.start({ run: 'r0', step: { id: 'make' }, ticket: fixed.tickets[0], elsewhere }), null);
+  const out = rig(t);
+  const asked = await out.signIn.start({ run: 'r0', step: { id: 'make' }, ticket: out.tickets[0] });
+  assert.ok(asked.signedOut);
+  assert.equal(out.db.openQuestionIds().length, 1);
+});
+
+// ---- the job's own browser is refused after the check of this Mac let the run start ----
+const JOB_BROWSER = { app: '/apps/Chrome', port: 9446, apps: { example: { address: 'http://127.0.0.1:1/check', signedIn: 'MARK-IN' } } };
+// The shared browser of the check shows the app as `shared`; the job's own browser shows `job()`.
+function jobRig(t, { job = () => 'Sign in please', reimport = async () => {}, shared = 'MARK-IN' } = {}) {
+  const r = rig(t);
+  const browser = { ...JOB_BROWSER, profileDir: join(r.dir, 'browser', 'signed-in') };
+  const signIn = liveSignIn({ db: r.db, browser, stateDir: r.dir, now: () => r.clock.t, load: async () => ({ status: 200, text: shared }), reimport: async () => {}, google: null });
+  const browserDeps = {
+    places: { dir: join(r.dir, 'places') }, startedEnv: async () => ({ OF_BROWSER_CDP: 'http://127.0.0.1:9446/key' }), lookAt: async () => ({}),
+    load: async () => ({ status: 200, text: job() }), reimport,
+    google: async () => ({ ok: false, why: 'failed', reason: 'the button did nothing' }),
+    password: async () => ({ ok: false, why: 'captcha', reason: 'the site shows a captcha' }),
+  };
+  let starts = 0;
+  const agent = cliAgent({ run: async () => { starts++; return result('RESULT: {"status":"done","result":"ok"}'); }, browser }, { signIn, browserDeps, stateDir: r.dir });
+  const go = (tk, i) => agent.run({ db: r.db, run: `r${i}`, step: { id: 'make' }, index: 'i.md', ticket: tk, outputs: {} }).then(() => null, e => e);
+  return { ...r, signIn, go, starts: () => starts };
+}
+
+for (const [name, job, said] of [['signed out', () => 'Sign in please', /1Password: the site shows a captcha/], ['a code page', () => 'Enter the code we sent you', /asks for a code or a captcha/]]) {
+  test(`a job whose own browser is ${name} raises the one question of the app, names what each step answered, and counts no failed try`, async t => {
+    const r = jobRig(t, { job });
+    const first = await r.go(r.tickets[0], 0);
+    assert.equal(first.signedOut, true, first.message);
+    assert.ok(!first.browserDown, 'not a retried fault');
+    const second = await r.go(r.tickets[1], 1);
+    assert.equal(second.signedOut, true, second.message);
+    assert.equal(r.db.openQuestionIds().length, 1, 'one question; the second ticket joins it');
+    const q = r.db.openQuestion('T-1');
+    assert.equal(q.body.cause.key, 'example');
+    assert.match(q.body.evidence.join('\n'), said);
+    assert.equal(r.db.step('r0', 'make').state, 'waiting');
+    assert.equal(r.db.step('r1', 'make').state, 'waiting');
+    assert.equal(r.starts(), 0);
+    // The shared browser shows the app signed in: that is no proof for the job's browser, so only the owner's answer closes it.
+    await r.signIn.tick();
+    r.clock.t += 2 * 3600_000;
+    await r.signIn.tick();
+    assert.equal(r.db.openQuestionIds().length, 1, 'the look of the shared browser does not close it');
+  });
+}
+
+test('a job whose keychain refused raises the keychain question; a job browser that is down stays a retry', async t => {
+  const key = jobRig(t, { reimport: async () => { throw Object.assign(new Error('no key'), { refused: true }); } });
+  const e = await key.go(key.tickets[0], 0);
+  assert.equal(e.signedOut, true, e.message);
+  assert.equal(key.db.openQuestion('T-1').body.cause.key, 'keychain');
+  const down = jobRig(t, { job: () => { throw new Error('no page'); } });
+  const d = await down.go(down.tickets[0], 0);
+  assert.deepEqual([d.kind, d.browserDown, !!d.signedOut], ['transient', true, false], d.message);
+  assert.equal(down.db.openQuestionIds().length, 0);
+});
+
+test('a job refused as signed out with another Mac still to try is sent there, not asked', async t => {
+  const r = jobRig(t);
+  const e = r.signIn.refused({ run: 'r0', step: { id: 'make' }, ticket: r.tickets[0], app: 'example', code: 'browser-signed-out', reason: 'x', elsewhere: () => new Error('to the other Mac') });
+  assert.equal(e.message, 'to the other Mac');
+  assert.equal(r.db.openQuestionIds().length, 0);
+});
+
+test('the owner\'s answer to the keychain question lets the next import ask the keychain once more, also after an engine restart', async t => {
+  const r = rig(t);
+  const chrome = join(r.dir, 'owner-chrome');
+  mkdirSync(join(chrome, 'Default', 'Network'), { recursive: true });
+  writeFileSync(join(chrome, 'Default', 'Network', 'Cookies'), '');
+  let asked = 0;
+  const keyProvider = async () => { asked++; throw Object.assign(new Error('denied'), { refused: true }); };
+  const made = () => liveSignIn({ db: r.db, browser: BROWSER, stateDir: r.dir, now: () => r.clock.t, load: async () => ({ status: 200, text: 'Sign in please' }), google: null, password: null,
+    reimport: () => importOrThrow(importCookies, { profileDir: chrome, keyProvider, relay: { send: async () => ({ success: true }) }, only: ['127.0.0.1'], stateDir: r.dir, browsersDir: r.dir }) });
+  const start = (signIn, i) => signIn.start({ run: `r${i}`, step: { id: 'make' }, ticket: r.tickets[i] });
+  const approve = () => {
+    const [ticket] = r.db.openQuestionIds(), q = r.db.openQuestion(ticket);
+    assert.equal(q.body.cause.key, 'keychain');
+    assert.equal(answer(r.db, ticket, { round: q.round, choice: 'I have approved it', by: 'owner' }), true);
+  };
+  const signIn = made();
+  assert.equal((await start(signIn, 0)).signedOut, true);
+  assert.equal(asked, 1);
+  approve();
+  await signIn.tick();
+  assert.equal(asked, 2, 'the import after the answer reads the keychain, inside the hour of the refusal');
+  assert.equal((await start(signIn, 1)).signedOut, true);
+  assert.equal(asked, 2, 'refused again: the hour holds');
+  approve();
+  await start(made(), 2);
+  assert.equal(asked, 3, 'a new engine reads the answer too');
 });

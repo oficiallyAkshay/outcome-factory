@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { startCheck, readRecords, passingStreak, forgetKept, TTL_MS } from '../src/start-check.mjs';
+import { startCheck, recordRemote, readRecords, passingStreak, forgetKept, TTL_MS } from '../src/start-check.mjs';
 import { open } from '../src/db.mjs';
 import { farLost } from '../adapters/agent/cells.mjs';
 
@@ -67,7 +67,9 @@ test('a job refused for a failed check places the ticket again and raises one al
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'priv' });
   const e = Object.assign(new Error('the other machine took no job'), { remoteDown: true, reason: 'this cell cannot take a job: the start check failed on mac-b: exit 1, guard is off' });
-  const out = farLost(db, 'T-1#1', e, 60);
+  const file = join(folder(), 'r.jsonl');
+  const out = farLost(db, 'T-1#1', e, 60, { startChecks: file });
+  assert.deepEqual(rows(file).map(r => [r.machine, r.passed]), [['mac-b', false]]);
   assert.equal(out.kind, 'transient');
   assert.equal(out.lacked, undefined);
   const alarms = db.alarms().filter(a => a.key.startsWith('engine:start-check:'));
@@ -89,4 +91,13 @@ test('the command prints 0 and exits 0 when no job has started with the check se
   assert.equal(none.stdout.trim(), '0');
   writeFileSync(join(dir, 'start-checks.jsonl'), `${JSON.stringify({ at: 1, machine: 'm', version: null, passed: true })}\n`);
   assert.equal(cli().stdout.trim(), '1');
+});
+
+test('a start on another machine adds a record with that machine name and its result', () => {
+  const file = join(folder(), 'r.jsonl');
+  assert.equal(recordRemote({ machine: 'cell-1', passed: true, file }), true);
+  assert.equal(recordRemote({ machine: 'mac-b', passed: false, reason: 'guard is off', file }), true);
+  assert.deepEqual(rows(file).map(r => [r.machine, r.passed]), [['cell-1', true], ['mac-b', false]]);
+  assert.equal(passingStreak(readRecords(file)), 0);
+  assert.equal(recordRemote({ machine: 'cell-1', passed: true, file: null }), false);
 });

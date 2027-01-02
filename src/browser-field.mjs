@@ -69,6 +69,8 @@ export function withBrowser(text, value) {
 // A run that ended blocked with `needs: { app }` asks for an app its block lacks. { app } is the name the answer gives (a trimmed string),
 // or null when the answer is no such request.
 export const askedApp = needs => (needs && typeof needs === 'object' && !Array.isArray(needs) && 'app' in needs ? String(needs.app ?? '').trim() : null);
+// The name of the settings' app of a repository (its `repo`), or null.
+export const repoApp = (apps, repo) => (repo ? Object.keys(apps ?? {}).find(n => apps[n]?.repo === repo) ?? null : null);
 // The ticket text with `name` added to its block's apps: { body } when the settings hold the name and the block lacks it, else { why }, one
 // sentence for the one question that names the app. At most once for each app: a block that holds the name already is a question.
 export function addApp(body, name, known = []) {

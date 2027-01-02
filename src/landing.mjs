@@ -10,7 +10,7 @@ import { noPick, smallFix } from './roles.mjs';
 import { REVERT } from './watch.mjs';
 import { pageTicket } from './design-gate.mjs';
 import { rootOf } from './filing.mjs';
-import { OUTCOME } from '../scripts/pr-kind.mjs';
+import { OUTCOME } from './outcome-id.mjs';
 import { MERGE_TEXT } from './error-kind.mjs';
 import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landNow, mayLand } from './landing-step.mjs';
 
@@ -208,9 +208,13 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   if (p.state === 'merged') {
     // Commits made after the merge are work main lacks: they need a pull request of their own.
     if (held || !tip || !p.head || tip === p.head || await Promise.resolve(hub.holds?.(tip, p.head)).catch(() => false) || !(await differs())) return { on: 'merged', ...found };
+    // Later commits that the ticket asked to throw away: the branch opened a newer pull request, it was closed unmerged, and the run says it
+    // changed nothing (a planted leak pushed on the branch of an earlier merged change). Main lacks them on purpose.
+    if (claims && ((await hub?.branchFacts?.(branch))?.prs ?? []).some(x => x.number > pr && String(x.state).toLowerCase() === 'closed')) return { on: 'merged', ...found };
     return { on: 'none', branch, after: pr };
   }
-  if (p.state !== 'open') return (await differs()) ? { on: 'closed', ...found } : { on: 'nothing', ...found };
+  // A pull request the ticket itself asks to close unmerged (a planted leak that the gate must refuse) is no work to land: the run says so with noChange.
+  if (p.state !== 'open') return !claims && (await differs()) ? { on: 'closed', ...found } : { on: 'nothing', ...found };
   if (p.conflicting) return { on: 'conflict', ...found };
   // A failed check is acted on at once, also while others run: a slow one must not hide it. Two waits stay: only cancelled jobs (their run
   // cannot start again before it ends), and a commit whose agent already heard of the failure (the rest of its checks may tell it more).
@@ -276,7 +280,7 @@ const shown = (s, failure) => {
       ? `Pull request ${n} is open and no check of it failed, but these required checks never started: ${checks.missing.join(', ')}. Merging again changes nothing. Close the pull request and open it again (gh pr close ${n}, then gh pr reopen ${n}) so GitHub starts them, then end your turn as step 3 says.`
       : `Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6. When GitHub refuses the merge, no check failed and GitHub reports no conflict, end your turn as step 3 says and do not merge origin/main: the ruleset does not need the branch up to date, and a merge of main starts every check again. Merge origin/main only for a conflict that GitHub reports (step 5) or for a failed check (step 4).`,
       checks.onMain?.length && `These checks failed here and fail on main too: ${checks.onMain.join(', ')}. When GitHub refuses the merge for them, end your turn: you are started again once main passes.`] };
-    case 'closed': return { said: `pull request ${n} closed without merging`, told: [`Pull request ${n} was closed without merging, and main does not hold the work. Do not reopen it and do not wait for it: push the branch ${s.branch} if it holds commits the remote lacks, open a new pull request for it with gh pr create (never reopen the closed one), and go on from step 3.`] };
+    case 'closed': return { said: `pull request ${n} closed without merging`, told: [`Pull request ${n} was closed without merging, and main does not hold the work. When the ticket asked you to close it unmerged, end with "noChange": true in your RESULT line and nothing more is due. Otherwise do not reopen it and do not wait for it: push the branch ${s.branch} if it holds commits the remote lacks, open a new pull request for it with gh pr create (never reopen the closed one), and go on from step 3.`] };
     case 'earlier': return { said: `pull request ${s.before.map(b => b.pr).join(', ')} of an earlier run of this ticket is still open`,
       told: [`An earlier run of this ticket left open: ${s.before.map(b => (b.slug ? `${b.slug}#${b.pr}` : `pull request ${b.pr}`)).join(', ')}. Take each to its merge when its work is still wanted, else close it with a comment that gives the reason. The ticket is not done while one is open.`] };
     default: return { said: `no pull request holds the work of the branch ${s.branch}`, told: [s.after ? `Pull request ${s.after} is merged, and the branch ${s.branch} holds later work that main lacks. It needs a new pull request.` : `The branch ${s.branch} holds work that main lacks, and no pull request is open for it.`] };

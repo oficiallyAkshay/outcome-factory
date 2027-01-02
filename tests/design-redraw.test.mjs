@@ -35,12 +35,12 @@ const ASK = `RESULT: ${JSON.stringify({ status: 'blocked', result: 'Which look d
 
 const kindOf = p => {
   if (/Your task: write the shared style/.test(p)) return 'style';
-  const screen = /Your task: (?:draw|mend) one screen\.[\s\S]*?Screen: \S+ \((\w+)\)\./.exec(p);
+  const screen = /Your task: draw one screen\.[\s\S]*?Screen: \S+ \((\w+)\)\./.exec(p);
   return screen ? `draw:${screen[1]}` : /index\/design-(\w+)\.md/.exec(p)?.[1];
 };
 
 // `reviews` and `finals`: the design of each pass in turn, the last one repeating. `on(kind, prompt)` runs before an answer.
-function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, on = () => {} } = {}) {
+function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, briefs = [BRIEF], on = () => {} } = {}) {
   const db = open(':memory:'), dir = tmp(), calls = [], n = {};
   db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look for the board', job: 'design', intent: 'open' });
   db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
@@ -52,7 +52,7 @@ function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, on = () => 
     calls.push({ kind, prompt: o.input });
     await on(kind, o.input);
     if (kind === 'style' || kind.startsWith('draw:')) return 'done';
-    if (kind === 'brief') return line(BRIEF);
+    if (kind === 'brief') return line(next(briefs, kind));
     if (kind === 'draw') return line(DRAW);
     if (kind === 'review') return line(next(reviews, kind));
     if (kind === 'final') return line(next(finals, kind));
@@ -74,45 +74,53 @@ function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, on = () => 
   return { db, go, calls, kinds, helpers, main };
 }
 
-test('a fault of one screen starts the helper of that screen alone, and the final pass runs again before the seal', async () => {
+const EDIT = names => new RegExp(`Edit these screens, which have the faults: ${names}\\. Change no other screen\\.`);
+
+test('a fault of one screen goes to the step agent, which is told that screen alone, and the final pass runs again before the seal', async () => {
   const w = rig({ reviews: [fail(at('list', 'the count is cut')), PASS] });
   await w.go();
   assert.deepEqual(w.helpers(1).map(c => c.kind).sort(), ['draw:home', 'draw:list', 'draw:settings', 'style']);
-  const again = w.helpers(2);
-  assert.deepEqual(again.map(c => c.kind), ['draw:list']);
-  assert.match(again[0].prompt, /The page is there already in \.report\/design\/list\/[\s\S]*- the count is cut\n/);
-  assert.match(w.main(2), /drew these screens again[^\n]*list \(list\)\.[^\n]*Change no other screen/);
+  assert.deepEqual(w.helpers(2), []);
+  assert.match(w.main(2), EDIT('list \\(list\\)'));
+  assert.match(w.main(2), /the count is cut/);
   assert.deepEqual(w.kinds().filter(k => ['review', 'final'].includes(k)), ['review', 'review', 'final']);
   assert.equal(w.db.step('D#1', 'design/seal').output.pass, true);
 });
 
-test('two faulty screens are drawn together, each told its own faults', async () => {
-  let waiting = [];
-  const w = rig({
-    reviews: [fail(at('home', 'no empty state'), at('list', 'the count is cut')), PASS],
-    on: async (kind, prompt) => {
-      if (!/mend one screen/.test(prompt)) return;
-      await new Promise((done, late) => {
-        const t = setTimeout(() => late(new Error('the two helpers did not start together')), 5000);
-        waiting.push(() => { clearTimeout(t); done(); });
-        if (waiting.length === 2) for (const go of waiting) go();
-      });
-    },
-  });
+test('two faulty screens are both named to the step agent, and no helper starts', async () => {
+  const w = rig({ reviews: [fail(at('home', 'no empty state'), at('list', 'the count is cut')), PASS] });
   await w.go();
-  const again = w.helpers(2);
-  assert.deepEqual(again.map(c => c.kind).sort(), ['draw:home', 'draw:list']);
-  assert.doesNotMatch(again.find(c => c.kind === 'draw:home').prompt, /the count is cut/);
+  assert.deepEqual(w.helpers(2), []);
+  assert.match(w.main(2), EDIT('home \\(home\\), list \\(list\\)'));
 });
 
-test('the final pass runs after a clean review, its fault goes to its screen, and it runs again', async () => {
+test('the final pass runs after a clean review, its fault goes back to the drawing, and it runs again', async () => {
   const w = rig({ finals: [fail(at('settings', 'another accent colour')), PASS] });
   await w.go();
-  assert.deepEqual(w.helpers(2).map(c => c.kind), ['draw:settings']);
+  assert.deepEqual(w.helpers(2), []);
+  assert.match(w.main(2), EDIT('settings \\(settings\\)'));
   assert.deepEqual(w.kinds().filter(k => ['review', 'final'].includes(k)), ['review', 'final', 'review', 'final']);
   assert.match(w.calls.filter(c => c.kind === 'final')[1].prompt, /Earlier rounds named these faults[^\n]*\n- Design review 1[^\n]*settings: another accent colour/);
   assert.ok(w.db.openQuestion('D'));
   assert.match(w.db.openQuestion('D').body.body, /Steps that ran: brief, draw, review \(passed after 2\), final pass, review sealed\. Not run: none\./);
+});
+
+test('a brief with no reference board is asked for it in its own step, before anything is drawn', async () => {
+  const { board, ...bare } = BRIEF;
+  const w = rig({ briefs: [bare, { ...bare, board }] });
+  await w.go();
+  assert.deepEqual(w.kinds().filter(k => ['draw', 'review', 'final'].includes(k)), ['draw', 'review', 'final']);
+  assert.equal(w.kinds().lastIndexOf('brief') < w.kinds().findIndex(k => k === 'style' || k.startsWith('draw')), true);
+  assert.ok(w.calls.some(c => c.kind === 'brief' && /Your design brief is not whole: the reference board has no real reference/.test(c.prompt)));
+  assert.ok(w.db.openQuestion('D'));
+});
+
+test('a final pass that left a picture out looks at it in its own step, and nothing is drawn again', async () => {
+  const w = rig({ reviews: [{ ...PASS, reviewed: ['a.png'] }], finals: [{ ...PASS, reviewed: ['a.png'] }, PASS] });
+  await w.go();
+  assert.deepEqual(w.kinds().filter(k => ['draw', 'review', 'final'].includes(k)), ['draw', 'review', 'final', 'final']);
+  assert.match(w.calls.filter(c => c.kind === 'final')[1].prompt, /in no review: b\.png\./);
+  assert.ok(w.db.openQuestion('D'));
 });
 
 for (const step of ['review', 'final']) {
@@ -133,7 +141,8 @@ for (const step of ['review', 'final']) test(`a ${step} that found a fault sends
   const both = { ...fail(at('settings', 'another accent colour')), notRun: ['contrast, skipped because of the fault'] };
   const w = rig(step === 'review' ? { reviews: [both, PASS] } : { finals: [both, PASS] });
   await w.go();
-  assert.deepEqual(w.helpers(2).map(c => c.kind), ['draw:settings']);
+  assert.deepEqual(w.helpers(2), []);
+  assert.match(w.main(2), EDIT('settings \\(settings\\)'));
   assert.ok(w.db.openQuestion('D'));
 });
 
@@ -159,7 +168,7 @@ test('a dropped direction draws every screen again under a new idea', async () =
   const bad = fail(at('list', 'generic'));
   const w = rig({ reviews: [bad, bad, bad, PASS] });
   await w.go();
-  assert.deepEqual(w.helpers(3).map(c => c.kind), ['draw:list']);
+  assert.deepEqual(w.helpers(3), []);
   const dropped = w.helpers(4);
   assert.deepEqual(dropped.map(c => c.kind).sort(), ['draw:home', 'draw:list', 'draw:settings', 'style']);
   assert.match(dropped.find(c => c.kind === 'style').prompt, /leave that direction and take a new idea/);
@@ -172,6 +181,7 @@ test('a fault with no known screen, and later words of the owner, leave the draw
   await w.go();
   assert.deepEqual(w.helpers(2), []);
   assert.match(w.main(2), /the whole look is flat/);
+  assert.match(w.main(2), /Not every fault names a screen/);
 
   const db = open(':memory:');
   db.upsertTicket({ id: 'D', source: 's', job: 'design' });
@@ -184,8 +194,8 @@ test('a fault with no known screen, and later words of the owner, leave the draw
   assert.equal(redrawOf(db, 'D#1', 'D'), null);
 });
 
-// Another machine holds none of the drawing: each helper brings its own screen, and the step agent must not put old files over it.
-test('on another machine a helper brings in its screen, and the step agent leaves the mended folder as it is', async () => {
+// Another machine holds none of the drawing: the step agent brings the old files back itself and edits them, with no helper.
+test('on another machine a redraw starts no helper, and the step agent brings the old files back itself', async () => {
   const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
   const root = tmp(), origin = join(root, 'origin.git'), repo = join(root, 'repo'), log = join(root, 'log.json'), runner = join(root, 'runner.mjs');
   sh(root, 'init', '-q', '--bare', '-b', 'main', origin);
@@ -193,7 +203,7 @@ test('on another machine a helper brings in its screen, and the step agent leave
   writeFileSync(join(repo, '.gitignore'), '.report/\n'); sh(repo, 'add', '.'); sh(repo, 'commit', '-q', '-m', 'first'); sh(repo, 'push', '-q', 'origin', 'HEAD:main');
   writeFileSync(runner, `import { readFileSync, writeFileSync } from 'node:fs';
 const a = process.argv.slice(2), i = a.indexOf('--helpers'), prompt = readFileSync(0, 'utf8');
-if (i >= 0) writeFileSync(${JSON.stringify(log)}, JSON.stringify({ fan: JSON.parse(readFileSync(a[i + 1], 'utf8')), prompt }));
+writeFileSync(${JSON.stringify(log)}, JSON.stringify({ fan: i < 0 ? null : JSON.parse(readFileSync(a[i + 1], 'utf8')), prompt }));
 process.stdout.write(${JSON.stringify(`${line(DRAW)}\n`)});
 `);
   const db = open(':memory:');
@@ -217,21 +227,12 @@ process.stdout.write(${JSON.stringify(`${line(DRAW)}\n`)});
   db.addEntry({ ticket: 'D', kind: 'instruction', key: 'redo:D#1:design/judged:1', body: { text: 'x' } });
   await go();
   const got = JSON.parse(readFileSync(log, 'utf8'));
-  assert.deepEqual(got.fan.nodes.map(n => n.id), ['draw:home', 'draw:list']);
-  assert.ok(got.fan.nodes.every(n => !('bring' in n)));
+  assert.equal(got.fan, null);
+  assert.match(got.prompt, EDIT('home \\(home\\), list \\(list\\)'));
 
   const far = join(root, 'far');
   sh(root, 'clone', '-q', origin, far);
-  const run = prompt => { for (const c of prompt.matchAll(/`(git (?:fetch|restore|archive) [^`]+)`/g)) execFileSync('sh', ['-c', c[1]], { cwd: far }); };
+  for (const c of got.prompt.matchAll(/`(git (?:fetch|restore|archive) [^`]+)`/g)) execFileSync('sh', ['-c', c[1]], { cwd: far });
   const read = name => readFileSync(join(far, '.report/design', name), 'utf8');
-  for (const node of got.fan.nodes) {
-    run(node.prompt);
-    const id = node.id.slice('draw:'.length);
-    assert.equal(read(`${id}/index.html`), `${id} old`);
-    assert.equal(read('shared/style.css'), 'a{}');
-    writeFileSync(join(far, '.report/design', id, 'index.html'), `${id} mended`);
-  }
-  assert.throws(() => read('settings/index.html'), 'a helper brings its own screen alone');
-  run(got.prompt);
-  assert.deepEqual(['home', 'list', 'settings'].map(id => read(`${id}/index.html`)), ['home mended', 'list mended', 'settings old']);
+  assert.deepEqual(['shared/style.css', 'home/index.html', 'list/index.html', 'settings/index.html'].map(read), ['a{}', 'home old', 'list old', 'settings old']);
 });

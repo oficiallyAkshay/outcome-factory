@@ -1,0 +1,1 @@
+A layout save is confirmed within 1 s while a job holds the database's write lock: the engine's facts write no longer waits for the lock before a save runs, and a save that finds the lock held is kept, shown at once and written when the lock frees; a refused save still keeps the old layout.

@@ -120,6 +120,8 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
     } else {
       // No older entry is reachable: the lost commit cannot be found again, so the run goes on from the branch or main and the loss is named.
       path = await wt.open(run, ticket.id, note, { ...saved, head: null });
+      // The loss is settled once: the dead head comes off the entry, so no later start tries it again, raises it again or counts it as new.
+      if (db?.rewriteEntry && saved?.key && saved.head) db.rewriteEntry(saved.key, { ...(db.entries(ticket.id, 'saved').find(x => x.key === saved.key)?.body ?? {}), head: null, lost: lost.missingSaved });
       if (db) {
         const text = `the saved commit ${lost.missingSaved} of ${ticket.id} is on neither the local branch nor the remote branch; the run goes on without it`;
         // `recordFault` comes from the engine (src/engine.mjs): an adapter imports no engine file but a leaf.
@@ -157,8 +159,9 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
 }
 
 // The one writer of a `resumed` entry: the key counts the run's entries, and the body takes its defaults (no start, the handover way, holds).
-export function writeResumed(db, ticket, run, body) {
-  const entry = { ticket, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket, 'resumed').filter(e => e.body.run === run).length + 1}`, body: { run, saved: null, start: null, how: 'handover', holds: true, ...body } };
+// count: the run's entries so far, from a caller that writes many and has counted them: each read parses every entry of the ticket.
+export function writeResumed(db, ticket, run, body, count = db.entries(ticket, 'resumed').filter(e => e.body.run === run).length) {
+  const entry = { ticket, kind: 'resumed', key: `resumed:${run}:${count + 1}`, body: { run, saved: null, start: null, how: 'handover', holds: true, ...body } };
   db.addEntry(entry);
   return entry;
 }
@@ -166,11 +169,14 @@ export function writeResumed(db, ticket, run, body) {
 // Every earlier saved stop of the ticket that no start names is named by this start too, so a stop saved after a newer one (or while a
 // start was under way) never reads as a start with no resumed record (src/stops-cold.mjs).
 function nameOlder(db, ticket, run, saved, handover) {
+  // Both lists are read once: a ticket may hold thousands of saved stops, and a read for each got the job killed as wedged.
   const all = db.entries(ticket.id, 'resumed');
-  for (const e of db.entries(ticket.id, 'saved')) {
-    if (e.key === saved.key || e.body.run === run || all.some(r => r.body.saved === e.key)) continue;
-    writeResumed(db, ticket.id, run, { saved: e.key, handover, why: 'a later saved stop of the ticket carries this work on', notes: notesHow(saved) });
-  }
+  const named = new Set(all.map(r => r.body.saved));
+  const older = db.entries(ticket.id, 'saved').filter(e => e.key !== saved.key && e.body.run !== run && !named.has(e.key));
+  if (!older.length) return;
+  const count = all.filter(r => r.body.run === run).length, notes = notesHow(saved);
+  // One write for them all: a commit for each is as many waits for the disk.
+  db.tx(() => older.forEach((e, i) => writeResumed(db, ticket.id, run, { saved: e.key, handover, why: 'a later saved stop of the ticket carries this work on', notes }, count + i)));
 }
 
 // A run with no repository: its kept files come back into its own folder, and one entry is written.
@@ -202,9 +208,10 @@ export function recordSession(db, { ticket, run, step, sessionId, machine, accou
 const ended = p => !p.isError || /^error_/.test(p.subtype ?? '');
 
 // The newest cut-off session of this step on this machine: one of this run (a restart inside the run) or of the run the saved entry names
-// (a new run). A step that ended with an answer or a fatal fault is not continued. Returns the session entry's body, or null.
-export function cutSession(db, { ticket, step, run, machine, saved = null }) {
-  return cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { step, machine, runs: [run, saved?.run] }).at(-1)?.body ?? null;
+// (a new run). A step that ended with an answer or a fatal fault is not continued. since: a number of db.entrySeq; a session begun before it
+// worked on what the run has replaced since (./cli.mjs, a design run). Returns the session entry's body, or null.
+export function cutSession(db, { ticket, step, run, machine, saved = null, since = 0 }) {
+  return cutSessionOf(db.entries(ticket, 'session').filter(e => !since || db.entrySeq(e.key) > since), db.entries(ticket, 'proof'), { step, machine, runs: [run, saved?.run] }).at(-1)?.body ?? null;
 }
 
 // The one test for a cut-off session, used by the start (cutSession, with its step) and by `stops --cold` (src/stops-cold.mjs, any step of

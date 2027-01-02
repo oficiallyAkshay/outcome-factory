@@ -18,13 +18,16 @@ const LANES = [{ id: 'l', catchAll: true, slots: 4 }];
 const BODY = '## Done when\n- first\n- second';
 const WAIT = n => ({ line: n, result: 'wait', next: 60, value: '2 of 5', method: 'count of rows', waits: [] });
 
-function world(answer, served = [1, 2]) {
+// `old`: an outcome from before lines got their own proof (src/line-proof.mjs), so a review judges its lines. Such a line holds a new
+// review (src/legacy-hold.mjs); `started` opens the review run first, as one open when the hold came, which goes on.
+function world(answer, served = [1, 2], { old = false, started = false } = {}) {
   const db = open(':memory:');
   const adapters = { tracker: local({ db }), agent: { run: async a => answer(a) } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY, ...(old && { created: 0 }) });
   for (const n of served) db.upsertTicket({ id: `K${n}`, source: 's', parent: 'G', intent: 'closed', line: n });
+  if (started) db.startRun({ id: 'G#1', ticket: 'G', job: 'review', lane: 'l', ttl: -1, runbook: REVIEW });
   return { db, c };
 }
 
@@ -42,7 +45,7 @@ test('a "waits" that names nothing real is still refused', () => {
 });
 
 test('a review with two such lines waits until its next look and asks nobody', async () => {
-  const { db, c } = world(() => ({ status: 'done', result: 'both wait', verdict: 'wait', lines: [WAIT(1), WAIT(2)] }));
+  const { db, c } = world(() => ({ status: 'done', result: 'both wait', verdict: 'wait', lines: [WAIT(1), WAIT(2)] }), [1, 2], { old: true, started: true });
   await c.tick(); await c.settle();
   assert.equal(db.openQuestion('G'), null, 'the owner is not asked');
   assert.deepEqual(db.lines('G').map(l => l.state), ['wait', 'wait']);
@@ -50,7 +53,7 @@ test('a review with two such lines waits until its next look and asks nobody', a
 });
 
 test('a line not met with no ticket and an empty "waits" is sent back', async () => {
-  const { db, c } = world(() => ({}));
+  const { db } = world(() => ({}), [1, 2], { old: true });
   const { code } = builtins({ tracker: local({ db }) });
   const review = { status: 'done', result: 'not met', verdict: 'more', tickets: [{ title: 'Fix the second line', body: 'Make the second line hold.', line: 2 }],
     lines: [{ line: 1, result: 'not met', waits: [] }, { line: 2, result: 'not met', waits: [] }] };
@@ -60,7 +63,7 @@ test('a line not met with no ticket and an empty "waits" is sent back', async ()
 
 test('a review held on its question for an empty "waits" is closed at the update and goes on', async () => {
   // A wait with no "next" is refused until the owner is asked; the held failure then reads as the old empty-waits refusal.
-  const { db, c } = world(() => ({ status: 'done', result: 'r', verdict: 'wait', lines: [{ line: 1, result: 'wait' }, { line: 2, result: 'wait' }] }));
+  const { db, c } = world(() => ({ status: 'done', result: 'r', verdict: 'wait', lines: [{ line: 1, result: 'wait' }, { line: 2, result: 'wait' }] }), [1, 2], { old: true, started: true });
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
   assert.equal(db.openQuestion('G'), null, 'a held failure asks no one');
   // The held failure used to be asked; it is now held with an alarm. A question of the old kind is recreated, to test what settles it.

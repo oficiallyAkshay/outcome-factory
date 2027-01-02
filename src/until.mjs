@@ -40,10 +40,22 @@ export const backoff = (n, base, max) => Math.min(base * 2 ** Math.max(0, n - 1)
 export const HOLD_MAX = 24 * 3600_000;
 export const holdWait = (n, base) => backoff(n, base, HOLD_MAX);
 
+// Whether a held failure may run again on a new engine version: at most once per length of its current hold, counted from the last
+// version rerun across the chain of holds (each rerun that fails stores the next, longer hold, with no mark). A fix for the failure
+// that was done since the hold began lets it run at once. The holds and the fix tickets are the ones the retry rule already stores.
+function versionDue(db, ticket, sid, recheck) {
+  const last = Number(db.kv(`version-rerun:${ticket}:${sid}`)) || 0;
+  if (!last) return true;
+  const hold = db.keyed(`stephandled:${ticket}:${sid}:`).filter(e => e.ticket === ticket && e.body?.how === 'hold').at(-1)?.body;
+  if (!hold) return true;
+  if (db.tickets().some(t => t.title?.startsWith(`Unblock ${ticket}:`) && t.stage === 'done' && (t.updated ?? 0) > Math.max(last, hold.at ?? 0))) return true;
+  return db.now() - last >= holdWait(hold.n ?? 1, recheck);
+}
+
 // At start, a new engine version runs each step held on a failure once more (the release may hold its fix): its wait becomes a time
-// of now, and the runner runs a failure with no question again. A failure on its own question waits for that answer (an answer of
+// of now, and the runner runs a failure with no question again, at most once per hold. A failure on its own question waits for that answer (an answer of
 // "Drop it" must still drop it). Returns { rerun } (run ids).
-export function mendWaits(db, { version } = {}) {
+export function mendWaits(db, { version, holdGone, recheck = 10 * 60_000 } = {}) {
   const rerun = [];
   const was = db.meta('engine-version');
   const fresh = version != null && was !== String(version);
@@ -52,9 +64,16 @@ export function mendWaits(db, { version } = {}) {
     if (!held) continue;
     const out = held.output ?? {};
     const own = out.asked != null && !out.joins;
-    if (fresh && out.failure && !own) {
+    // Once per hold: the rerun is marked on the step, so a later new version inside the same hold keeps its stored until. A rerun that
+    // fails again stores the next hold with no mark, so that hold may run once more on the next version.
+    if (fresh && out.failure && !own && out.rerun == null && versionDue(db, r.ticket, held.id, recheck)) {
       const { asked, joins, until, ...rest } = out;
+      db.kv(`version-rerun:${r.ticket}:${held.id}`, String(db.now()));
       db.setStep(r.id, held.id, 'waiting', { ...rest, rerun: String(version), until: time(db.now()) });
+      rerun.push(r.id);
+    } else if (fresh && out.held === 'hold' && out.until?.kind === 'time' && out.until.at > db.now() && holdGone?.(r.ticket, held.id)) {
+      // A hold of a step with no earlier output stores no failure: it ends when its cause was answered or fixed (src/step-fails.mjs holdEnded).
+      db.setStep(r.id, held.id, 'waiting', { ...out, rerun: String(version), until: time(db.now()) });
       rerun.push(r.id);
     }
   }

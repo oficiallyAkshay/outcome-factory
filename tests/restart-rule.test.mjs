@@ -237,6 +237,25 @@ test('a review that ended keep_open starts again only on a person\'s input, neve
   assert.equal(db.runsOf('K')[1].allowed, 'f');
 });
 
+test('a review that ended keep_open and waits for an open fix ticket is held quietly, with no fault, and starts when that ticket closes', async () => {
+  const { db, ctl } = factory();
+  put(db, 'P');
+  await ctl.tick();
+  const first = open1(db);
+  put(db, 'F', { parent: 'P', intent: 'open', job: null }); // filed by the review, before it ended
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.runsOf('P').length, 1, 'no new start');
+  const g = restartCheck(db, db.ticket('P'), {});
+  assert.equal(g.ok, false);
+  assert.deepEqual(g.on, ['F']);
+  assert.equal(g.quiet, true, 'a wait, not a fault');
+  assert.equal(alarms(db).length, 0, 'no fault, no question');
+  assert.equal(db.entries('P', 'finding').filter(e => /restart-unchanged|nothing changed/.test(JSON.stringify(e.body))).length, 0, 'no fix ticket');
+  put(db, 'F', { parent: 'P', intent: 'closed', job: null });
+  assert.equal(restartCheck(db, db.ticket('P'), {}).ok, true, 'its fix closed: it starts again');
+});
+
 test('a cleared cause the rule no longer bears out is dropped from the overdue count', async () => {
   const { db, ctl } = factory();
   put(db, 'K');

@@ -1,0 +1,1 @@
+A failed design review on a Railway cell or the other machine now goes back to the session that made the drawing, with only the faults. Before, each redraw there started a new session that read everything again. When the session is gone or the run moved to another machine, a new session starts as before and the run's record says why.

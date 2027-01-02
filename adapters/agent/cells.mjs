@@ -1,10 +1,11 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACITY, FAILS, FAILS_IN_ROW } from './remote.mjs';
+import { REWRITE_WHY, NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACITY, FAILS, FAILS_IN_ROW } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
-import { REFUSED } from '../../src/start-check.mjs';
+import { REFUSED, recordRemote } from '../../src/start-check.mjs';
 import { farHas } from '../../src/sheets.mjs';
+import { THIS_MAC_NEEDS, hasOf } from '../../src/needs.mjs';
 import { hostOf, keptHost, homeKey, countOf, farKey, cellsKey, cellIdOf, cellMark } from '../hosts.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
@@ -22,10 +23,37 @@ export function leaveFar(db, runId) {
 // hold neither. Nothing about what a ticket needs or what a place has is read: a place that cannot do the work fails the run there, and
 // the run goes to the next place. A place that is full or down is no failure: the run waits for it.
 // failedat:<run id> = [{ at, why }]: the places this run failed on, in order. It dies with the run (src/place.mjs cells). Nothing is
-// kept on the ticket, so the ticket's next run is placed from the start.
+// kept on the ticket, except musthere:<ticket> (a rewritten branch needs this machine: the next run is placed here at once).
 export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
+// Only a step that says it needs this machine is pinned here. Local pictures and files, a rewritten branch, a push to the branch the brief
+// names, a lost run folder and a browser fault are no pin: they are run-local faults or launch faults (runLocalFault, LAUNCH_FAULT), so
+// the run is tried again on a remote place first and reaches this machine only after it failed there for good.
+const MUST_HERE_RULES = [
+  ['needs-this-machine', /needs[- ]this[- ]machine/i],
+];
+export const needsHere = why => { const t = String(why ?? ''); return MUST_HERE_RULES.find(([, re]) => re.test(t))?.[0] ?? null; };
+export const MUST_HERE_TTL_MS = 6 * 3_600_000;
+export const MUST_HERE = 'musthere:'; // musthere:<ticket id> = { reason, at }: the ticket's branch needs this machine, whatever run is next
+// A remote attempt that ended blocked on a need only this machine has (THIS_MAC_NEEDS) that no remote place has pins the step here.
+// remote: the settings, so the sheets of the places count too; without it the fixed names are read.
+const lackedHere = (db, runId, remote) => {
+  const has = remote ? farHas(db, remote) : hasOf();
+  for (const f of failedAt(db, runId)) {
+    if (f.at === 'here' || !Array.isArray(f.needs)) continue;
+    const n = f.needs.find(x => THIS_MAC_NEEDS.includes(x) && !(f.held ?? []).includes(x) && !(has.other ?? []).includes(x) && !(has.cells ?? []).includes(x));
+    if (n) return `needs-${n}`;
+  }
+  return null;
+};
+export const mustHereOf = (db, runId, remote) => {
+  const ticket = runId ? db.run(runId)?.ticket : null;
+  const own = failedAt(db, runId).map(f => needsHere(f.why)).find(Boolean) ?? lackedHere(db, runId, remote);
+  if (own) return own;
+  if (!ticket) return null;
+  try { const m = db.kvJson(`${MUST_HERE}${ticket}`); return m && db.now() - m.at < MUST_HERE_TTL_MS ? m.reason : null; } catch { return null; }
+};
 export const kindOf = at => hostOf(keptHost(at) ?? homeKey())?.place;
 export function failedAt(db, runId) {
   if (!runId) return [];
@@ -34,13 +62,15 @@ export function failedAt(db, runId) {
 // A fault of the run itself, not of the place: its pictures or files sit in that run's folder only, or it needed the live engine. It says
 // nothing about whether the place can host the ticket, so a place that gave it counts as failed only from its second such fault (a run
 // that keeps failing the same way there is not sent back for ever).
-export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b/i.test(String(why ?? ''));
+export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b|outbound screen stops, so they stay|only this machine holds|attached files?\b[^\n]*\bon this machine only|could not be folded[^.]*cannot change to|cannot change to[^\n]*\/wt\//i.test(String(why ?? ''));
 // A refusal that named a lack (`needs`) ends once the report of that place holds every name (farHas in the sheets module: the newest
 // sheet and the settings, a stale build left out): the run is offered to the place again. No remote given: the report is not known here.
-const lackOver = (db, { at: place, needs }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
+// A name the place already held when it refused (`held`: its report said browser: true, but for another site) is no lack the report can
+// lift: that refusal stands for the run. A place that refused the same run twice for the same need (`times` 2) is not offered it again.
+const lackOver = (db, { at: place, needs, held, times }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && !(held?.length) && !(times >= 2) && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
 // A launch fault: the place took no job (its job service was restarting, unreachable or full). It says nothing about whether the place can
 // host the step, so it never pins a run away from that place: the run is offered the place again after a short wait.
-export const LAUNCH_FAULT = /took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
+export const LAUNCH_FAULT = /browser-down|owner-chrome-pid-changed|took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
 export const isLaunchFault = (f, why = f?.why) => (f?.at ?? 'other') !== 'here' && LAUNCH_FAULT.test(String(why ?? ''));
 export const LAUNCH_RETRY_MS = 30_000;
 // The case of each refusal that was lifted (src/place.mjs asks placesLeft): lifted:<run id>:<place> = { run, ticket, machine, needs, refusedAt,
@@ -74,7 +104,10 @@ export function placesHeld(db, remote) {
 // failed here too. [] once it failed on every place the settings hold: the run that fails again then has no place left (moveOn). runId
 // null: a new pick, which failed nowhere.
 function untried(db, runId, remote) {
-  const failed = failedOn(db, runId, remote), away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
+  const failed = failedOn(db, runId, remote);
+  const must = mustHereOf(db, runId, remote);
+  if (must) { failed.add('other'); failed.add('cells'); } // a step that needs this machine: no other place hosts it
+  const away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
   return away.length ? away : failed.has('here') ? [] : ['here'];
 }
 // Where this run may go now, in the order of the rule: the places it has not failed on. Once it failed on every place the settings hold
@@ -94,10 +127,14 @@ export const mayHere = (db, runId, remote) => placesLeft(db, runId, remote)[0] =
 // until the controller places it again (src/place.mjs goOn).
 export const MOVED = 'cell:moved:'; // cell:moved:<run id> = the run left its place and has not been placed again
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
-export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [], config = false } = {}) {
+export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [], config = false, head = null, screened = false } = {}) {
   const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = !config && runLocalFault(why);
   const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}) }]);
+  const names = needs.map(String), before = all.find(f => f.at === at), has = remote && at !== 'here' ? farHas(db, remote)[at] ?? [] : [];
+  const held = names.filter(x => has.includes(x)), times = names.length && before?.needs?.join() === names.join() ? (before.times ?? 1) + 1 : 1;
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(names.length ? { needs: names, when: db.now(), times, ...(held.length ? { held } : {}) } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}), ...(head ? { head: String(head) } : {}), ...(screened ? { screened: true } : {}) }]);
+  const must = !config && needsHere(why), tk = db.run(runId)?.ticket;
+  if (must && tk) db.kvJson(`${MUST_HERE}${tk}`, { reason: must, at: db.now() });
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
@@ -112,7 +149,7 @@ export function leavePlace(db, runId, why) {
 // The error a step throws when its run failed on its place: the run is placed again by the rule, at once, and no try is charged (retryAt,
 // lacks). Once it failed on every place the settings hold it ends as a failed step does, with one alarm that names the run and the reason.
 export function moveOn(db, runId, why, remote, opts = {}) {
-  const at = opts.at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, why, remote, { at, needs: opts.needs ?? [] });
+  const at = opts.at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, why, remote, { at, needs: opts.needs ?? [], head: opts.head ?? null, screened: !!opts.screened });
   const text = String(why ?? 'no reason given').slice(0, 300);
   // A place that was only behind on config is no failed place for good: it is tried again once its files may have come.
   if (!left.length && forgetConfig(db, runId)) return later(db, `${PLACE_WORDS[at]} could not run this step (${text})`);
@@ -149,6 +186,34 @@ export function configMoveOn(db, runId, why, remote, { at, move = true } = {}) {
   return later(db, `no place can run this step now (${text})`);
 }
 
+// A refusal of the branch (the push screen, edits no commit holds, a rewrite no job service may push) says nothing about the place: it is
+// over once the branch has another head, or once its rewrite is made. Takes those places off the run's list, so the run is offered them
+// again at its next step, and gives the names of the places; [] when every refusal stands. head: the head of the branch now. rewrite: a
+// rewrite of the branch is still due. clean: no line of the branch holds text the push screen refuses; a branch that still does would only
+// be refused again. A job that rewrote the branch by itself leaves a rewrite with a head: the step runs here before that is over.
+export function offerAgain(db, runId, { head, rewrite = false, clean = true } = {}) {
+  const all = failedAt(db, runId), moved = f => !!f.head && !!head && f.head !== head;
+  const over = f => f.at !== 'here' && (!f.screened || clean) && (f.why === REWRITE_WHY ? !rewrite && (!f.head || moved(f)) : moved(f));
+  const gone = all.filter(over);
+  if (gone.length) db.kvJson(`${FAILED_AT}${runId}`, all.filter(f => !over(f)));
+  const tk = db.run(runId)?.ticket; // the rewrite is over: the ticket's mark ends with its refusal
+  if (tk && gone.some(f => f.why === REWRITE_WHY)) db.kvDelete(`${MUST_HERE}${tk}`);
+  return gone.map(f => f.at);
+}
+
+// A job whose engine call got no answer stays on the machine that holds the engine link: the engine restarts in seconds to minutes, so the
+// drop is no lack of that machine. The step waits there and runs again. Only a step that says so more than ENGINE_WAITS times in a row
+// leaves: then the link of that machine is at fault, not a restart. enginewait:<run id> = the waits in a row; an ended step takes it off.
+export const ENGINE_WAIT = 'enginewait:';
+export const ENGINE_WAITS = 5, ENGINE_WAIT_MS = 30_000;
+export function waitForEngine(db, runId, needs, has, why) {
+  if (!needs.includes('engine') || !needs.every(n => (has ?? []).includes(n))) return null;
+  const n = Number(db.kv(`${ENGINE_WAIT}${runId}`) ?? 0) + 1;
+  if (n > ENGINE_WAITS) { db.kvDelete(`${ENGINE_WAIT}${runId}`); return null; }
+  db.kv(`${ENGINE_WAIT}${runId}`, String(n));
+  return Object.assign(new Error(`the live engine did not answer this step, so it waits on its machine and runs again there (${String(why ?? '').slice(0, 300)})`), { kind: 'transient', remote: true, retryAt: db.now() + ENGINE_WAIT_MS });
+}
+
 // The owner's command (outcome-factory place <id>): each waiting run of the ticket forgets every place it failed on and the mark that holds it,
 // so the rule places it from the start. Returns the ids of the runs placed anew.
 export function placeAnew(db, ticketId) {
@@ -175,6 +240,10 @@ export function pushCheckFaults(text) {
   return lines.slice(Math.max(from, 0)).join('\n').slice(0, 1200);
 }
 export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults the push check gave; the next try's brief holds them
+// The push check names a private path by its kind alone and hides a file whose name holds one, so an agent read "private-path x22" and made
+// the same files again (live, 2026-12-29: four drawings lost). What it means and how to find it, for the step's own agent, which also cleans the files its helpers left.
+export const pathHint = faults => (/\bprivate-path\b/.test(String(faults ?? '')) ? 'A "private-path" is a path of a home folder of a real machine, such as /Users/<name>/ or /home/<name>/, in a file or in the name of a file or folder. ' +
+  'Before you end, look for them in all you wrote, the .report folder included: grep -rnE "(/Users|/home)/[A-Za-z0-9._-]+" .report, and find .report | grep -E "Users|home-". Put a made-up path such as /srv/app in the place of each, and give each such file another name.\n' : '');
 // refusedfiles:<ticket id> = { <file:line>: how often the push check refused it }, for the files of a design's screens. The push faults
 // hold only the last refusal; a screen refused two tries ago is known from here, so its first drawing is not taken again.
 export const REFUSEDFILES = 'refusedfiles:';
@@ -248,13 +317,14 @@ export function cellGone(db, runId) {
 // that did not take the job is not used again.
 // A refused call (exit 2, or a job the service rejected): that place cannot run this run, so the run fails there and goes to the next
 // place (moveOn), its card gives the refusal's own words, and the ticket's next run is placed as any other. remote: the remote slots.
-export function farLost(db, runId, e, downSec, { remote } = {}) {
+export function farLost(db, runId, e, downSec, { remote, startChecks } = {}) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
   // A machine whose start check failed (src/start-check.mjs) takes no job: the ticket is placed again, one alarm names the machine and the
   // reason, and no try is used. A Railway cell is not marked dead for it: it is sound and is asked again at the next job.
   const sc = lost === null && !e?.refused ? REFUSED.exec(String(e?.reason ?? e?.message ?? '')) : null;
   if (sc) {
+    recordRemote({ machine: sc[1].trim(), passed: false, reason: String(e.reason ?? e.message).replace(/^[^:]*cannot take a job: /, '').slice(0, 500), file: startChecks });
     fault(db, `start-check:${sc[1].trim()}`, String(e.reason ?? e.message).replace(/^[^:]*cannot take a job: /, '').slice(0, 500));
     leaveFar(db, runId);
     if (cellIdOf(at) === null) farHold(db, downSec, e.reason ?? e.message, true);

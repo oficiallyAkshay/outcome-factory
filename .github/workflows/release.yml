@@ -1,10 +1,9 @@
 name: release
 # Every merge to main that changes the engine is released: tag v<version> and a GitHub release that installed engines
-# pick up on their own. The version is set here, from the kind of each pull request merged since the newest release tag
-# (scripts/next-version.mjs): any feature, in this repository or the app's (the app's workflow records each merged pull
-# request's kind here as a ref under refs/app-kinds/), raises the minor; otherwise the patch goes up. The notes of the features
-# merged since that tag go at the top of the release, and the notes feed (notes.json, newest first) is carried to the new
-# release with them on top (scripts/release-notes.mjs). Publishing to npm stays a hand step.
+# pick up on their own. Shipsheet (outcome-factory/shipsheet, pinned below to a full commit, settings in .shipsheet/settings.json)
+# makes the version, the notes and the release: any feature, in this repository or the app's, raises the minor; otherwise the
+# patch goes up. scripts/release-switch.mjs carries the held notes of the last release, reads which outcomes are done and packs
+# the feed. Publishing to npm stays a hand step.
 # It starts when the gate finished green on main: the gate's macOS legs already ran the whole suite there, so this workflow
 # runs no suite itself. What it releases is decided by scripts/release-scope.mjs from the newest release tag, never from the
 # parent of one commit: a push that replaced a waiting gate run leaves no verdict on the commit that carries an engine change,
@@ -18,7 +17,7 @@ permissions:
   checks: read # the gate result of a commit (scripts/release-scope.mjs)
 env:
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/next-version.mjs scripts/release-scope.mjs scripts/pr-kind.mjs scripts/release-notes.mjs scripts/app-tag.mjs scripts/plain-note.mjs scripts/leak-scan.mjs scripts/note-rewrites.json docs/design/illustrations/** cell/VERSION .github/workflows/release.yml' # a merge that changes none of these is not released
+  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/release-scope.mjs scripts/release-tags.mjs scripts/app-tag.mjs scripts/release-switch.mjs scripts/leak-scan.mjs docs/design/illustrations/** cell/VERSION .shipsheet/settings.json .github/workflows/release.yml' # a merge that changes none of these is not released
 jobs:
   release:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' # a red or cancelled gate skips the release
@@ -39,41 +38,49 @@ jobs:
           set -f
           sha="$(node scripts/release-scope.mjs "$GITHUB_EVENT_NAME" "$GATE_SHA")" # a gate result that cannot be read fails this step
           if [ -n "$sha" ]; then echo "RELEASE_COMMIT=$sha" >> "$GITHUB_ENV"; git checkout --quiet --detach "$sha"; echo run=1 >> "$GITHUB_OUTPUT"; else echo "nothing to release"; fi
-      - name: Tag and release the next version
+      - name: Carry the held notes and read which outcomes are done
         if: steps.scope.outputs.run == '1'
+        id: outcomes
         env:
           GH_TOKEN: ${{ github.token }}
-          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }} # read only: whether a held note's outcome is done (scripts/release-notes.mjs)
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }} # read only: whether a held note's outcome is done
         run: |
           refs="$(git ls-remote --tags --refs origin 'refs/tags/v*')"
-          if grep -q "^$RELEASE_COMMIT" <<< "$refs"; then echo "this commit is already released"; exit 0; fi # a re-run
           tags="$(printf '%s\n' "$refs" | sed 's#.*refs/tags/##')"
           mapfile -t tagv <<< "$tags"
-          ver="$(node scripts/next-version.mjs --repo "$GITHUB_REPOSITORY" "${tagv[@]}")"
+          if grep -q "^$RELEASE_COMMIT" <<< "$refs"; then echo "this commit is already released"; echo skip=1 >> "$GITHUB_OUTPUT"; exit 0; fi # a re-run
+          node scripts/release-switch.mjs carry "$GITHUB_REPOSITORY" "${tagv[@]}"
+          node scripts/release-switch.mjs outcomes "$GITHUB_REPOSITORY" x "${tagv[@]}"
+      - name: Make the release with Shipsheet
+        if: steps.scope.outputs.run == '1' && steps.outcomes.outputs.skip != '1'
+        uses: outcome-factory/shipsheet@dd13e27c26ca585549813492d006819b1669ace2
+        with:
+          mode: release
+          also: ${{ github.repository }}-web # the app repository: its merged pull requests send notes too
+          target: ${{ env.RELEASE_COMMIT }}
+          done: ${{ steps.outcomes.outputs.done }}
+          cancelled: ${{ steps.outcomes.outputs.cancelled }}
+      - name: Add the package and the app files to the release
+        if: steps.scope.outputs.run == '1' && steps.outcomes.outputs.skip != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f shipsheet.json ]; then echo "no release was made"; exit 0; fi
+          ver="$(node -p "require('./shipsheet.json').version")"
           v="v$ver"
-          if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then echo "$v already tagged; nothing to release"; exit 0; fi
-          npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null # the package carries its release version
+          gh release view "$v" >/dev/null 2>&1 || { echo "Shipsheet made no release $v"; exit 0; }
+          node scripts/release-switch.mjs assets "$GITHUB_REPOSITORY" # a note picture Shipsheet linked as a raw file becomes a release asset
+          npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
-          notes_rc=0
-          node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" || notes_rc=$? # release-notes.md, notes.json, held.json, notes-assets/ and notes/ (the feed and each entry's svg, packed below); a refused Linear key fails the step after the release is made
-          if [ ! -f notes/notes.json ]; then echo "the notes could not be made: nothing is published"; exit 1; fi # a picture that cannot be read stops the release here
-          npm pack # after the notes: the package holds the feed and every picture
-          # The Mac app has its own release (tag "app"). App builds that read releases/latest/download/... still find it,
-          # and so does the README download link: carry the files over.
+          node scripts/release-switch.mjs pack "$GITHUB_REPOSITORY" # the package holds the feed and every picture
+          npm pack
           shopt -s nullglob; mkdir -p mac
-          gh release download app --pattern 'OutcomeFactory.*' --dir mac 2>/dev/null || {
-            prev="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
-            if [ -n "$prev" ]; then gh release download "$prev" --pattern 'OutcomeFactory.*' --dir mac || true; fi; }
-          gh release create "$v" ./*.tgz mac/* notes.json notes-assets/* held.json --target "$RELEASE_COMMIT" --title "$v" --notes-file release-notes.md --generate-notes --latest # the notes first, the generated list below
-          # The release `app` holds the pictures of What's new. If its tag was deleted, every link answers 404: put the tag back
-          # on this commit, and read each picture link of the new feed. A failure is a warning here (scripts/app-tag.mjs).
+          gh release download app --pattern 'OutcomeFactory.*' --dir mac 2>/dev/null || true
+          gh release upload "$v" ./*.tgz mac/* --clobber
           node scripts/app-tag.mjs --repo "$GITHUB_REPOSITORY" --commit "$RELEASE_COMMIT" notes.json held.json || true
-          # The app workflow may have put a newer app on "app" while this ran (it uploads to the latest release it sees, which
-          # was the one before this): carry the newer files over, so releases/latest/download never serves an older app.
           app="$(gh release view app --json assets -q '.assets[] | select(.name=="OutcomeFactory.dmg") | .digest' 2>/dev/null || true)"
           here="$(gh release view "$v" --json assets -q '.assets[] | select(.name=="OutcomeFactory.dmg") | .digest' 2>/dev/null || true)"
           if [ -n "$app" ] && [ "$app" != "$here" ]; then
             rm -rf mac-new && mkdir mac-new && gh release download app --pattern 'OutcomeFactory.*' --dir mac-new
             gh release upload "$v" mac-new/OutcomeFactory.dmg --clobber && gh release upload "$v" mac-new/OutcomeFactory.json --clobber # the disk image before the feed
           fi
-          exit "$notes_rc"

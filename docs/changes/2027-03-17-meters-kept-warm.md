@@ -1,0 +1,1 @@
+A window that wakes after a quiet time now reads the meters from the front's own memory, which keeps them warm by the clock while a window reads them, so a busy reader thread no longer holds the read for seconds.

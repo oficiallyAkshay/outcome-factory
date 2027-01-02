@@ -156,7 +156,7 @@ export const CASES = [
     } },
   { name: 'red, not yet: the why step runs and nothing is filed',
     async run(make) {
-      const w = make({ read: down, why: () => [{ line: 1, pick: 'not-yet', reason: 'the source restarts at the top of the hour' }] });
+      const w = make({ read: down, why: () => [{ line: 1, pick: 'not-yet', reason: 'the source restarts at the top of the hour', wait: { for: 'the source to restart at the top of the hour', minutes: 60 } }] });
       await w.pass();
       await w.later(HOUR);
       expect(w.whys().length === 1, 'the why step did not run on a red proof');
@@ -242,7 +242,7 @@ export const CASES = [
   { name: 'a chained proof missed once and locked by a ticket another step filed is checked once at the unlock',
     async run(make) {
       const w = make({ lines: ['Reads arrive [reads]', 'Readers return [returns]'], proofs: { 1: typed({ number: 1 }), 2: typed({ number: 5, trigger: { type: 'event', event: 'proof-met', line: 'reads' } }) },
-        read: () => ({ value: 1 }), why: () => [{ line: 2, pick: 'not-yet', reason: 'readers come back over the week' }] });
+        read: () => ({ value: 1 }), why: () => [{ line: 2, pick: 'not-yet', reason: 'readers come back over the week', wait: { for: 'next week of readers', minutes: 10000 } }] });
       await w.pass();
       await w.later(HOUR);
       await w.pass();
@@ -259,7 +259,7 @@ export const CASES = [
   { name: 'a first miss on a chained proof runs the why step, and "not yet" checks it again one day later',
     async run(make) {
       const w = make({ lines: ['Reads arrive [reads]', 'Readers return [returns]'], proofs: { 1: typed({ number: 1 }), 2: typed({ number: 5, trigger: { type: 'event', event: 'proof-met', line: 'reads' } }) },
-        read: () => ({ value: 1 }), why: () => [{ line: 2, pick: 'not-yet', reason: 'readers come back over the week' }] });
+        read: () => ({ value: 1 }), why: () => [{ line: 2, pick: 'not-yet', reason: 'readers come back over the week', wait: { for: 'next week of readers', minutes: 10000 } }] });
       await w.pass();
       await w.later(HOUR);
       await w.pass();

@@ -1,0 +1,1 @@
+A machine's list of configuration repositories can now say what jobs may push there: branches under a named prefix, and new note files in a named folder on main. Every other push to them is still refused.

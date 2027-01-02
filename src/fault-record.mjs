@@ -51,6 +51,10 @@ export const RAISED = {
   'push-screen-main-text': 'The push screen refused the branch twice for text that main already holds, none of it in the lines of the branch, so the agent could not change it',
   'push-tip-behind': 'The job on the other machine could not push because the tip of its branch was behind the remote branch, which moved while the job ran',
   'live-step-handed': 'A build handed over a step to do as a live check, and again after its send-back; a live check only looks, so nothing would run the step',
+  'today-not-saved': 'The brief of a change to a screen did not save today\'s running page and picture of each screen to change, again after its send-back, so nothing can be drawn on it',
+  'engine-away': 'The front process answered a job\'s call that the engine was away, for the whole wait of the job, so the call never reached the engine',
+  'filing-refused': 'The engine refused the build\'s filing plan, and again after its send-back, so no ticket was filed',
+  'made-up-drawing': 'The drawing held pictures or backgrounds with no source, again after its send-backs, so no review could judge it',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
@@ -111,6 +115,18 @@ export function codeOf(found, { failed, error } = {}) {
 
 const tail = (log, n) => String(log ?? '').split('\n').filter(l => l.trim()).slice(-n).join('\n');
 
+// A write that meets a lock held by another writer waits and tries again, a few times: the record is the evidence of a fault, and a
+// lock that clears in a moment must not cost it (and raise an alarm of its own).
+const BUSY = /database is locked|SQLITE_BUSY/i;
+export function writeWaiting(write, { tries = 6, waitMs = 250 } = {}) {
+  for (let n = 1; ; n++) {
+    try { return write(); } catch (err) {
+      if (n >= tries || !BUSY.test(`${err?.code ?? ''} ${err?.message ?? err}`)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs * n);
+    }
+  }
+}
+
 /**
  * Write one record. Never throws: a write that fails raises one alarm and the failure path goes on as before.
  * spec: { code, suffix, ticket, run, sid, e, error, retriesSpent, key, source, from } ; returns the key written, or null.
@@ -146,7 +162,7 @@ export function recordFault(db, spec) {
       ...(spec.code === 'unknown' ? { retriesSpent: spec.retriesSpent ?? 0 } : {}),
       ...(spec.extra ?? {}),
     };
-    return db.addEntry({ ticket: body.ticket, kind: 'fault', key, body }) ? key : null;
+    return writeWaiting(() => db.addEntry({ ticket: body.ticket, kind: 'fault', key, body })) ? key : null;
   } catch (err) {
     try { db.alarm({ key: 'fault-record', text: `a fault record was not written: ${String(err?.message ?? err).slice(0, 200)}` }); } catch { /* the failure path goes on */ }
     return null;

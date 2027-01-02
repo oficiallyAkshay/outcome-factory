@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hiddenPictures, picturesCommit, liftPictures, PICTURES_MARK } from '../adapters/agent/remote.mjs';
@@ -29,6 +29,24 @@ test('pictures lifted off the branch into .report/ are found hidden; none before
   assert.deepEqual(await hiddenPictures(git, dir), [], 'the files are gone from the worktree until they are lifted back');
   await liftPictures(git, dir, tip, shots);
   assert.deepEqual((await hiddenPictures(git, dir)).sort(), ['.report/draw/a.png', '.report/draw/b.png']);
+});
+
+test('a file deleted from a screen on the other machine goes here too, and nothing else does', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-hidden-')), at = p => join(dir, '.report/design', p);
+  const put = files => { for (const f of files) { mkdirSync(join(at(f), '..'), { recursive: true }); writeFileSync(at(f), f); } };
+  sh(dir, 'init', '-q', '-b', 'main', '.');
+  writeFileSync(join(dir, '.gitignore'), '.report/\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'first');
+  const there = ['front/index.html', 'shared/base.css', 'today/index.html', 'today/front/index.html', 'shots/index.html', 'shots/front-0123456789ab/full-390.png', 'part/note.png'];
+  put(there); sh(dir, 'add', '-f', '.report'); sh(dir, 'commit', '-q', '-m', PICTURES_MARK);
+  const tip = sh(dir, 'rev-parse', 'HEAD').trim(), shots = await picturesCommit(git, dir, tip);
+  sh(dir, 'reset', '-q', '--hard', shots.parent);
+  const gone = ['front/old.css', 'front/parts/old.js', 'shared/old.css'];
+  // `part` came without its page, so it is no whole folder; `back` did not come at all.
+  const stay = ['back/index.html', 'today/front/old.css', 'shots/front-0123456789ab/full-1500.png', 'shots/back-0123456789ab/full-390.png', 'loose.css', 'part/index.html', 'front-page/index.html'];
+  put([...gone, ...stay]);
+  await liftPictures(git, dir, tip, shots);
+  assert.deepEqual(gone.filter(f => existsSync(at(f))), []);
+  assert.deepEqual([...there, ...stay].filter(f => !existsSync(at(f))), []);
 });
 
 // A review on another machine found the draw step's pictures and none of its HTML mocks, and failed the design for it.

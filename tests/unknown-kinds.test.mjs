@@ -11,7 +11,7 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
-import { END_CHECKS } from '../src/end-checks.mjs';
+import { END_CHECKS, walkEndChecks } from '../src/end-checks.mjs';
 import { CODES } from '../src/fault-record.mjs';
 import { liveParts } from '../src/live-check.mjs';
 
@@ -105,7 +105,7 @@ test('a saved commit on neither the local branch nor the remote ends as saved-co
   g(origin, 'branch', '-D', branch).toString();
   g(repo, 'branch', '-D', branch);
   g(repo, 'update-ref', '-d', `refs/remotes/origin/${branch}`); // a stale tracking ref would still hold the commit
-  g(repo, 'reflog', 'expire', '--expire=now', '--all'); g(repo, 'gc', '-q', '--prune=now');
+  g(repo, 'reflog', 'expire', '--expire=now', '--all'); g(repo, 'gc', '-q', '--prune=now'); g(origin, 'reflog', 'expire', '--expire=now', '--all'); g(origin, 'gc', '-q', '--prune=now'); // the remote holds no copy either
   const e = await wt.open('R-2', 'T-1', undefined, { ...saved, key: 'saved:R-1:1' }).then(() => null, x => x);
   assert.ok(e?.missingSaved, 'the real start raised the error');
   assert.match(e.message, /is on neither the local branch nor/);
@@ -125,11 +125,24 @@ test('a live part worded as a statement is read as a question and the step goes 
   assert.deepEqual(liveParts(c.out), [`Is this true now: ${part}?`]);
 });
 
-test('a live part that asks for a step ends as live-step-handed after its send-back', async () => {
-  const { c } = owing({ out: { status: 'done', result: 'x', leftOut: [{ part: 'Run the probe on the engine machine', state: 'live', repo: 'r' }] } });
+// A run record of build/make: the part opened with "Set" and went back twice, and the run ended blocked. It now stays the ticket's own work.
+test('a live part that asks for a step goes back once, then stays open as own work with no fault', async () => {
+  const part = 'Set READERS=off with the address and token on the production machine, so shadow requests actually go out';
+  const { db, c } = owing({ out: { status: 'done', result: 'x', leftOut: [{ part, state: 'live', repo: 'r' }] } });
   const a = endCheck('liveDoing')(c);
   assert.match(a.back.key, /^live-does:/);
-  const r = await recordOf(a.back.otherwise);
-  assert.equal(r.code, 'live-step-handed');
-  assert.equal(r.place.file, 'src/end-checks.mjs');
+  assert.equal(a.back.otherwise, undefined);
+  const walked = await walkEndChecks({ ...c, refuse: () => false }, [endCheck('liveDoing')]);
+  assert.deepEqual(walked, { done: true });
+  assert.equal(c.out.leftOut[0].state, 'own');
+  assert.deepEqual(liveParts(c.out), []);
+  assert.equal(db.entries('T-1', 'note').filter(x => x.key.startsWith('live-does-kept:')).length, 1);
+});
+
+// A run record of a build step: a part opening "Check that" was read as a step and ended as live-step-handed.
+test('a live part that opens with "Check that" is read as the fact, and the step goes on', () => {
+  const part = 'Check that the next weekly repo-health run shows a code scanning alert for a Scorecard check below its pass mark';
+  const { c } = owing({ out: { status: 'done', result: 'x', leftOut: [{ part, state: 'live', repo: 'r' }] } });
+  assert.deepEqual(endCheck('liveDoing')(c), { go: true });
+  assert.deepEqual(liveParts(c.out), ['Is this true now: the next weekly repo-health run shows a code scanning alert for a Scorecard check below its pass mark?']);
 });

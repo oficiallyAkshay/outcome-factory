@@ -1,0 +1,1 @@
+A ticket-answer save (POST tickets/{id}/answer) is confirmed within 1 s while a job holds the database's write lock: the answer is kept, lands when the lock frees, and the same round sent again meets it (a replay, or a 409 for another answer).

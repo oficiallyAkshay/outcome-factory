@@ -38,7 +38,9 @@ export async function checkHealth(ctx) {
   const { browser, home = homedir(), stateDir, now = Date.now, list = () => [], isTesting = () => true, tabs = async () => [], sweep = async () => ({}), running = () => false, quiet, plant, repair = true } = ctx;
   const folder = browserFolder(browser, home), worker = workerDir(browser, home), at = now();
   const procs = list();
-  const mains = procs.filter(p => isChromeProgram(p.command) && !/--type=/.test(p.command) && (inside(folder, parseUserDataDir(p.command) ?? '') || new RegExp(`${debugPortFlag(browser.port)}(?:\\s|$)`).test(p.command)));
+  // The browser a job started for itself (<folder>/jobs/<run>/worker, src/job-browser.mjs) is that job's, never a second worker browser.
+  const ofJob = command => inside(join(folder, 'jobs'), parseUserDataDir(command) ?? '');
+  const mains = procs.filter(p => isChromeProgram(p.command) && !/--type=/.test(p.command) && !ofJob(p.command) && (inside(folder, parseUserDataDir(p.command) ?? '') || new RegExp(`${debugPortFlag(browser.port)}(?:\\s|$)`).test(p.command)));
   const parts = [], add = (n, name, ok, text = 'ok', fixed = false) => parts.push({ n, name, ok, fixed: !ok && fixed, text });
 
   // 1: folders
@@ -86,6 +88,7 @@ export async function checkHealth(ctx) {
   let last = null; try { last = lines.length ? JSON.parse(lines.at(-1)) : null; } catch {}
   const bad6 = !last ? null : !last.ok ? 'the newest import failed' : last.prompt ? 'the newest import needed the keychain prompt' : last.same === false ? "the newest import changed the owner's cookie file" : null;
   add(6, 'import', !bad6, bad6 ?? (last ? 'ok' : 'none yet'));
+  if (bad6) parts.at(-1).stamp = last.at ?? null;
   return parts;
 }
 
@@ -98,14 +101,16 @@ export async function runHealth(ctx) {
   let parts;
   try { parts = await limit(checkHealth(ctx), timeoutMs); }
   catch (e) { parts = [{ n: 0, name: 'check', ok: false, fixed: false, text: String(e?.message ?? e) }]; }
-  const before = readJson(healthFile(stateDir)) ?? {}, prev = new Set(before.prev ?? []), alarmed = new Set(before.alarmed ?? []);
+  const before = readJson(healthFile(stateDir)) ?? {}, prev = new Set(before.prev ?? []), alarmed = new Set(before.alarmed ?? []), stamps = before.stamps ?? {};
   const bad = parts.filter(p => !p.ok), badNames = new Set(bad.map(p => p.name));
-  for (const p of bad) if (prev.has(p.name) && !alarmed.has(p.name)) { alarmed.add(p.name); try { onAlarm({ part: p.name, text: `the check of the hidden browser found it again: ${p.name}: ${p.text}` }); } catch {} }
+  // A fault of a record (the import line) that is the same line as at the last check is one failure seen twice, not two.
+  const again = p => p.stamp == null || stamps[p.name] !== p.stamp;
+  for (const p of bad) if (prev.has(p.name) && !alarmed.has(p.name) && again(p)) { alarmed.add(p.name); try { onAlarm({ part: p.name, text: `the check of the hidden browser found it again: ${p.name}: ${p.text}` }); } catch {} }
   for (const n of [...alarmed]) if (!badNames.has(n)) alarmed.delete(n);
   const closing = bad.filter(p => CLOSING.has(p.name) && !p.fixed);
   try {
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(healthFile(stateDir), JSON.stringify({ at: now(), prev: [...badNames], alarmed: [...alarmed] }));
+    writeFileSync(healthFile(stateDir), JSON.stringify({ at: now(), prev: [...badNames], alarmed: [...alarmed], stamps: Object.fromEntries(bad.filter(p => p.stamp != null).map(p => [p.name, p.stamp])) }));
     if (closing.length) writeFileSync(closedFile(stateDir), JSON.stringify({ at: now(), why: closing.map(p => `${p.name}: ${p.text}`).join('; '), retryAt: now() + RECHECK_CLOSED_MS })); else rmSync(closedFile(stateDir), { force: true });
   } catch {}
   try { log({ at: now(), ok: !bad.length, parts: parts.map(({ name, ok, fixed }) => ({ name, ok, fixed })) }); } catch {}

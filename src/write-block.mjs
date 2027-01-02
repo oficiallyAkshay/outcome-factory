@@ -58,6 +58,18 @@ export function appOf(url, apps = {}) {
   return null;
 }
 
+// The id of an item an app made: a short word with no star, slash or space, so it can stand in a path pattern.
+const SAFE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+// The field of a made answer that holds the new id: `field` is a dotted name ("item.id"). The answer is JSON text or an object. null when it holds none.
+export function idFrom(body, field) {
+  let v = body;
+  if (typeof v === 'string') { try { v = JSON.parse(v); } catch { return null; } }
+  for (const k of String(field ?? 'id').split('.')) { if (v == null || typeof v !== 'object') return null; v = v[k]; }
+  return (typeof v === 'string' || typeof v === 'number') && SAFE_ID.test(String(v)) ? String(v) : null;
+}
+// A path of the settings with `{id}` set to the one id the run made. null while the run made none.
+export const ownPath = (pattern, id) => (id == null || !SAFE_ID.test(String(id)) ? null : String(pattern).replace(/\{id\}/g, id));
+
 const listed = (rules, method, path) => (rules ?? []).some(r => (r.method ? String(r.method).toUpperCase() === method : true) && pathMatches(r.path ?? '*', path));
 
 /**
@@ -65,10 +77,15 @@ const listed = (rules, method, path) => (rules ?? []).some(r => (r.method ? Stri
  *   engine:       [{ host, port }]   the engine's own addresses (a change to one is refused like a change to any live app)
  *   debugPorts:   [number]           the worker browser's debugging port (every request refused)
  *   apps:         { name: { hosts: [..], reads: [{ method, path }], keepAlive: [{ method, path }], wsReads: bool } }
+ *                 (`signIn: true` lets every request to those hosts out: only the engine's own sign-in tab gets it, src/keeper.mjs)
  *   changes:      [{ app, method, path, times }]  the ticket's named changes
- *   used:         (index) => number  how many times change `index` went out for this ticket
+ *   own:          (app) => { made, id }  what the run made of the app's `ownItem` (see below)
+ *   used:         (index) => number  how many times change `index` went out for this ticket; null when that cannot be read
  *   refusedSites: { kind: [domain] } | [domain]   added to the shipped list
- * Returns { allow, why, kind?, app?, change? }. `change` is the index of the named change this request uses; the caller counts it.
+ * An app may name `ownItem: { make: { method, path }, idField, changes: [{ method, path }], remove: { method, path } }`: the make request goes
+ * out once for each run (`own: 'make'`; the caller keeps the id of the answer), and the changes go out for that id only (`{id}` in a path).
+ * An app may list `pretend: [{ method, path, status, body }]`: such a change never leaves; it gets `pretend` ({ status, body }) as its answer.
+ * Returns { allow, why, kind?, app?, change?, own?, pretend? }. `change` is the index of the named change this request uses; the caller counts it.
  */
 export function decide(req, policy = {}) {
   const method = String(req.method ?? 'GET').toUpperCase();
@@ -92,13 +109,29 @@ export function decide(req, policy = {}) {
     return { allow: false, why: `${shown}: a web socket to a live app (its messages cannot be checked); the settings may say the app only reads over it`, app };
   }
   if (READ.has(method)) return { allow: true, app: app ?? undefined, why: 'a read' };
+  if (app && apps[app].signIn) return { allow: true, app, why: 'the engine signs in on this host' };
   if (local && !app && !engine) return { allow: true, why: 'on this machine' };
+  const item = app ? apps[app].ownItem : null;
+  const pretend = app ? (apps[app].pretend ?? []).find(r => (r.method ? String(r.method).toUpperCase() === method : true) && pathMatches(r.path ?? '*', path)) : null;
+  if (pretend) return { allow: false, app, pretend: { status: pretend.status ?? 200, body: pretend.body ?? '{}' }, why: `${shown}: a change the settings pretend; it never leaves the browser` };
+  if (item) {
+    const own = policy.own?.(app) ?? { made: false, id: null };
+    if (item.make && String(item.make.method).toUpperCase() === method && pathMatches(item.make.path, path)) {
+      if (!own.made) return { allow: true, app, own: 'make', why: 'the request that makes the run\'s own item' };
+      return { allow: false, app, why: `${shown}: the run made its own item already; it makes one` };
+    }
+    for (const c of item.changes ?? []) {
+      const at = ownPath(c.path, own.id);
+      if (at && String(c.method).toUpperCase() === method && pathMatches(at, path)) return { allow: true, app, own: 'change', why: 'a change of the run\'s own item' };
+    }
+  }
   if (app && (listed(apps[app].reads, method, path) || listed(apps[app].keepAlive, method, path))) return { allow: true, app, why: 'the settings list it as a read or as keeping the login alive' };
   const changes = policy.changes ?? [];
   for (const [i, c] of changes.entries()) {
     if (!(app && c.app === app && String(c.method).toUpperCase() === method && pathMatches(c.path, path))) continue;
-    const used = policy.used?.(i) ?? 0;
-    if (c.times != null && used >= c.times) return { allow: false, app, why: `${shown}: the change was sent ${used} of ${c.times} times; look in the app for the result`, spent: true };
+    const used = policy.used ? policy.used(i) : 0;
+    if (c.times != null && used === null) return { allow: false, app, why: `${shown}: how often the change was sent for the ticket cannot be read, so it is not sent` };
+    if (c.times != null && used >= c.times) return { allow: false, app, why: `${shown}: the change was sent ${Math.min(used, c.times)} of ${c.times} times; look in the app for the result`, spent: true };
     return { allow: true, app, change: i, why: 'a change the ticket names' };
   }
   const where = app ?? (engine ? 'the engine' : 'a live app');

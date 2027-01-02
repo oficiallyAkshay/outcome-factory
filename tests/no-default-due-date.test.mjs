@@ -27,7 +27,8 @@ const counted = typedProof({ target, source: { type: 'command', command: 'count'
 function world(lines = ['Ten users']) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY(lines) });
+  // Old data (created: 0): its lines keep no proof, so the watch of a line with none is what these read (src/line-proof.mjs newLines).
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', created: 0, body: BODY(lines) });
   return { db, clock };
 }
 const one = db => db.lines('G')[0];

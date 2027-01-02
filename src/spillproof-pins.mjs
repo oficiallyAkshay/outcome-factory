@@ -4,11 +4,13 @@
 // spillproof-pin:<org/name>, clears when the pin is current. A leaf: it imports only the clonometer list reader.
 import { listOwned } from './clonometer-check.mjs';
 import { write, writeKind } from './github-write.mjs';
+import { isRateFault } from './error-kind.mjs';
 
 const ORG = ['oficially', 'Ak', 'shay'].join('');
 export const SPILLPROOF = `${ORG}/spillproof`;
 export const pinAlarmKey = slug => `spillproof-pin:${String(slug).toLowerCase()}`;
 export const PIN_GRACE_MS = 2 * 3_600_000;
+export const PIN_ATTEMPTS = 3;
 const STEP = new RegExp(`(uses:[ \\t]*${ORG}/spillproof@)([0-9a-f]{40})([^\\n]*)`, "gi");
 
 // The latest release as { tag, sha }, the sha being the commit of its tag; null when none is published.
@@ -28,6 +30,9 @@ export function repin(text, { tag, sha }) {
   return has && moved ? out : null;
 }
 export const hasStep = text => new RegExp(STEP.source, 'i').test(String(text));
+
+// A run still queued or running well past the grace never reports (a runner that never came): it holds the pull request blocked for good, so it counts as ended.
+const staleRun = x => Date.now() - Date.parse(x.created_at ?? '') > PIN_GRACE_MS;
 
 const why = e => String(e?.message ?? e ?? 'unknown').split('\n')[0].replace(/\s+/g, ' ').slice(0, 160);
 
@@ -97,19 +102,37 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         // Each failed run of the pin branch is run again once (attempt 1 only), so a check that fails twice is named and a real fault is never retried every hour.
         // The attempt number is not a field of `gh run list`: the Actions API gives it as run_attempt (a refused field once hid every rerun behind the catch).
         const runs = await gh(['api', `repos/${slug}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=20`]).then(r => JSON.parse(r)?.workflow_runs, () => []);
-        const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) === 1 && Number.isInteger(x.id));
-        let again = 0;
-        for (const x of bad) { try { await send(['run', 'rerun', String(x.id), '-R', slug, '--failed'], `rerun:${x.id}`); again++; } catch (e) { failed(why(e)); } }
+        const all = (Array.isArray(runs) ? runs : []).filter(x => ['failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required'].includes(x.conclusion) && Number.isInteger(x.id));
+        // A rerun runs the merge commit of the first attempt, so it keeps the test code of the day the pull request opened: a flaky test fixed on the default branch since
+        // then fails every attempt again (a load test, fixed hours after the pin pull request opened, failed all three attempts of three pin pull requests).
+        // A pull request with a failed check whose branch is behind the default branch is brought up to date instead: its checks start new on today's code, and no attempt is spent.
+        const behind = all.length ? await gh(['api', `repos/${slug}/compare/${encodeURIComponent(base)}...${encodeURIComponent(branch)}`]).then(r => Number(JSON.parse(r)?.behind_by) || 0, () => 0) : 0;
+        if (behind > 0 && await act(['pr', 'update-branch', n, '-R', slug])) return 'pending';
         // A rerun that dies at "Set up job" again (an action that cannot be downloaded) leaves the pull request blocked for good: no check ever ran on it, and a rerun cannot change that.
-        // Such a pull request is closed with its branch, so the next pass opens a fresh one whose checks start new. A check that failed inside a step is a real fault and is only named.
-        const dead = async x => (await gh(['api', `repos/${slug}/actions/runs/${x.id}/jobs`]).then(r => JSON.parse(r)?.jobs, () => []) ?? []).some(j => j.conclusion === 'failure' && (j.steps ?? []).find(t => t.conclusion === 'failure')?.name === 'Set up job');
+        // Such a pull request is closed with its branch, so the next pass opens a fresh one whose checks start new.
+        const jobsOf = async x => (await gh(['api', `repos/${slug}/actions/runs/${x.id}/jobs`]).then(r => JSON.parse(r)?.jobs, () => []) ?? []);
+        const dead = async x => (await jobsOf(x)).some(j => j.conclusion === 'failure' && (j.steps ?? []).find(t => t.conclusion === 'failure')?.name === 'Set up job');
         const stuck = [];
-        if (!again) for (const x of (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) > 1 && Number.isInteger(x.id))) if (await dead(x)) stuck.push(x.id);
+        for (const x of all.filter(x => Number(x.run_attempt ?? 1) > 1)) if (await dead(x)) stuck.push(x);
+        // A check that failed inside a step may be a flaky test that also fails on the default branch: each such run is run again once an hour, up to PIN_ATTEMPTS attempts,
+        // so a flake clears by itself and a real fault is named after the last attempt, never retried for ever.
+        let again = 0;
+        if (!stuck.length) for (const x of all.filter(x => Number(x.run_attempt ?? 1) < PIN_ATTEMPTS)) { try { await send(['run', 'rerun', String(x.id), '-R', slug, '--failed'], `rerun:${x.id}:${x.run_attempt ?? 1}`); again++; } catch (e) { failed(why(e)); } }
+        // The alarm names the check that keeps failing, so the cause is read from it and not looked for.
+        const named = async () => { const x = all.find(y => Number(y.run_attempt ?? 1) >= PIN_ATTEMPTS) ?? all[0]; if (!x) return ''; const j = (await jobsOf(x)).filter(j => j.conclusion === 'failure' && j.name !== 'ci'); return j.length ? `; its check ${j.map(q => `${q.name}${(q.steps ?? []).find(t => t.conclusion === 'failure')?.name ? ` (step ${(q.steps ?? []).find(t => t.conclusion === 'failure').name})` : ''}`).join(', ')} failed${x.run_attempt > 1 ? ` after ${x.run_attempt} attempts` : ''}` : ''; };
+        // Jobs that were cancelled or timed out and none that failed in a step, once every attempt is spent.
+        const lost = again || !all.length ? [] : await (async () => { const js = (await Promise.all(all.map(jobsOf))).flat(); return js.some(j => j.name !== 'ci' && j.conclusion === 'failure') ? [] : js.filter(j => j.name !== 'ci' && ['cancelled', 'timed_out'].includes(j.conclusion)); })();
         if (stuck.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its check died before any step ran, again after a rerun; it is closed and a fresh one opens next pass'); }
         // A pull request on which no check ever started (the branch has no run at all) stays BLOCKED for good: a required check never reports. It is closed with its branch so the next pass opens a fresh one whose checks start new.
         else if (!again && Array.isArray(runs) && !runs.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('no check ever ran on it; it is closed and a fresh one opens next pass'); }
         else if (again) told = true;
-        else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
+        // Every attempt is spent and the check was cancelled or timed out (a runner that never came, a job cut at its limit), never failed in a step: no rerun can change it,
+        // and the alarm used to name nothing because it listed only failed jobs. It is closed with its branch, so the next pass opens a fresh one whose checks start new.
+        else if (lost.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed(`its check ${lost.map(j => j.name).join(', ')} was ${lost[0].conclusion === 'timed_out' ? 'cut at its time limit' : 'cancelled'} on every attempt; it is closed and a fresh one opens next pass`); }
+        // Runs finished and none failed, yet GitHub still reads it as blocked: the required check never reported on this branch (a run that does not carry its name).
+        // Nothing to run again, so it is closed with its branch and the next pass opens a fresh one whose checks start new, instead of raising the alarm every hour.
+        else if (!all.length && Array.isArray(runs) && runs.length && runs.every(x => x.status === undefined || x.status === 'completed' || staleRun(x)) && st === 'BLOCKED') { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its runs all passed but the required check never reported; it is closed and a fresh one opens next pass'); }
+        else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported${await named()}`);
       }
     }
     if (told) return 'pending';
@@ -125,6 +148,10 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
 
 // The hourly step: reads the latest release once, then each public repository, opening pin pull requests for those behind and
 // raising or clearing one alarm line each. A repository that fails raises an alarm with its reason (an alarm it has stays); the next good pass clears it. Returns { opened, behind }.
+function clearLimitAlarms(db) {
+  for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && /could not be moved: .*rate limit/i.test(a.text ?? '')) db.clearAlarm(a.key);
+}
+
 export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => console.error(m) } = {}) {
   const out = { opened: [], behind: [] };
   let rel, slugs, whole;
@@ -134,7 +161,7 @@ export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => 
     const list = await listOwned(kernel);
     if (!list) { log('spillproof pins: the repository list has no owner login'); return out; }
     ({ slugs, whole } = list);
-  } catch (e) { log(`spillproof pins: the release or the list could not be read: ${why(e)}`); return out; }
+  } catch (e) { log(`spillproof pins: the release or the list could not be read: ${why(e)}`); if (isRateFault(e)) clearLimitAlarms(db); return out; }
   const seen = new Set();
   for (const slug of slugs) {
     if (seen.has(slug.toLowerCase()) || slug.toLowerCase() === SPILLPROOF.toLowerCase()) continue;
@@ -145,6 +172,8 @@ export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => 
       // A repository that fails keeps the alarm it has (it may be behind); with none, it gets one that names the reason.
       const reason = why(e);
       log(`spillproof pins: ${slug} could not be moved: ${reason}`);
+      // A spent GitHub limit passes by itself and hits every repository alike: it raises no alarm (it raised one per repository each hour) and ends the pass, which runs again next hour.
+      if (isRateFault(e)) { whole = false; break; }
       if (!db.alarms().some(a => a.key === pinAlarmKey(slug))) db.alarm({ key: pinAlarmKey(slug), text: `${slug}: its Spillproof step could not be moved: ${reason}` });
       continue;
     }
@@ -155,6 +184,8 @@ export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => 
     if (state === 'opened' || state === 'pending') continue;
     db.alarm({ key: pinAlarmKey(slug), text: `${slug}: ${state === 'missing' ? 'no Spillproof step in a workflow' : `its Spillproof step is behind ${rel.tag}${unmerged ? ` (its pin pull request did not merge: ${unmerged})` : ''}`}` });
   }
+  // An alarm that only says the GitHub limit stopped the step is stale once a pass has gone on: the limit passed by itself. (An alarm raised before the limit rule stays on the board until this clears it.)
+  clearLimitAlarms(db);
   if (whole) for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && !seen.has(a.key.slice(15))) db.clearAlarm(a.key);
   return out;
 }

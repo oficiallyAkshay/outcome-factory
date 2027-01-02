@@ -1,0 +1,1 @@
+A line keeps the owner's decision that it needs no proof when its title or detail is reworded or its number shifts. Before, a reworded line kept no decision and no proof, so it read as forgotten. The decision stays with the line's key, and goes only when the line is deleted or a proof is saved on it.

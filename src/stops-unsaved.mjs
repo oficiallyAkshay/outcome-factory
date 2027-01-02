@@ -12,14 +12,18 @@ const KEY = 'stops:selftest', RETRY = HOUR;
 export function unsavedCuts(db, hours = 24) {
   const from = db.now() - hours * HOUR;
   const rows = (kind, since) => db.raw.prepare(`SELECT key, body, at, rowid FROM entries WHERE kind=? AND at>=? ORDER BY rowid`).all(kind, since).map(r => ({ ...r, body: JSON.parse(r.body) }));
-  const cuts = rows('stopped', from), saves = rows('saved', from).filter(e => e.body.whole === true);
+  const cuts = rows('stopped', from);
+  // The saves are read by the two fields they are judged by, never their whole bodies (files, commits, leftOut): a save holds a long file list,
+  // and one pass of the sweep held the engine's main thread for 0.77 s writing them out of the database (live 2026-12-30).
+  const wholeAt = new Map(); // run -> time of its newest whole save: one pass, not a walk of every save for each cut
+  for (const s of db.raw.prepare(`SELECT json_extract(body,'$.run') AS run, max(at) AS at FROM entries WHERE kind='saved' AND at>=? AND json_extract(body,'$.whole')=1 GROUP BY run`).all(from)) wholeAt.set(s.run, s.at);
   const seen = new Set(), out = [];
   for (const c of cuts) {
     if (seen.has(c.key)) continue;
     seen.add(c.key);
     // A whole save after a later stop of the same run also follows this one: the run was cut twice with no save between (a step that
     // failed, then a fix), and the save after the second cut holds the work of the first.
-    if (!saves.some(s => s.body.run === c.body.run && s.at >= c.at)) out.push(c);
+    if (!((wholeAt.get(c.body.run) ?? -Infinity) >= c.at)) out.push(c);
   }
   return out;
 }

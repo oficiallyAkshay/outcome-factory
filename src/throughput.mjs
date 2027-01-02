@@ -92,7 +92,11 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
   for (const t of all) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const cap = new Map([...lanes, ...pools].map(x => [x.id, x.slots]));
   const soon = t => t.soon !== undefined, known = l => l.filter(t => !soon(t));
-  const laneOf = t => (soon(t) ? t.lane : streamOf(t)), placeOf = t => (soon(t) ? t.lane : route(t));
+  // The place and stream of a ticket do not change inside one plan, and the pass below asks for each waiting ticket on every step of its
+  // clock: each is worked out once (routing a board of 3,000 tickets for every step held the engine's main thread for most of a second).
+  const laneMemo = new Map(), placeMemo = new Map();
+  const laneOf = t => (soon(t) ? t.lane : laneMemo.get(t.id) ?? (laneMemo.set(t.id, streamOf(t)), laneMemo.get(t.id)));
+  const placeOf = t => (soon(t) ? t.lane : placeMemo.has(t.id) ? placeMemo.get(t.id) : (placeMemo.set(t.id, route(t)), placeMemo.get(t.id)));
   const H = t => t.soon ?? hours[t.job], WORK = t => hours[t.job] !== undefined, shut = ticketOver, kidsOf = id => (kids.get(id) ?? []).filter(k => !shut(k));
   const host = t => (soon(t) ? byId.get(t.parent) : t);
   // An expected row stands where its outcome stands; under the same outcome its filed tickets go first.
@@ -148,12 +152,15 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
     };
     const ready = t => !waits(t).some(b => open(b)) && !(outcome(t) && kidsOf(t.id).some(k => open(k.id)));
     const held = [...new Set(list.map(from).filter(h => h > 0))], proofWaits = [...new Set(list.flatMap(waits))].map(b => byId.get(b)).filter(b => b && outcome(b));
-    const key = t => (t.late ? `${placeOf(t)}#late` : placeOf(t));
+    const keys = new Map(list.map(t => [t.id, [t.late ? `${placeOf(t)}#late` : placeOf(t), cap.get(placeOf(t)) ?? 0]])); // each ticket's place key and room, once: the loop below visits every waiting ticket at each step
+    const key = t => keys.get(t.id)[0];
+    let lateLeft = left.filter(t => t.late).length;
     while (left.length || on.length) {
       for (let i = 0; i < left.length;) {
+        if (busy >= total && !lateLeft) break; // every slot of the machine is taken and no later ticket bypasses the total: nothing more starts at this hour
         const t = left[i], k = key(t);
-        if ((!t.late && busy >= total) || (taken.get(k) ?? 0) >= (cap.get(placeOf(t)) ?? 0) || from(t) > now + 1e-9 || !ready(t)) { i++; continue; }
-        left.splice(i, 1); const e = now + H(t); at.set(t.id, now); end.set(t.id, e); on.push([e, t]); taken.set(k, (taken.get(k) ?? 0) + 1); if (!t.late) busy++;
+        if ((!t.late && busy >= total) || (taken.get(k) ?? 0) >= keys.get(t.id)[1] || from(t) > now + 1e-9 || !ready(t)) { i++; continue; }
+        left.splice(i, 1); if (t.late) lateLeft--; const e = now + H(t); at.set(t.id, now); end.set(t.id, e); on.push([e, t]); taken.set(k, (taken.get(k) ?? 0) + 1); if (!t.late) busy++;
       }
       // The next hour something changes: a run ends, a hold ends, or a proof can be met.
       let next = Infinity;
@@ -217,7 +224,9 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
     gaps.push(...chain(Math.max(end, ...gaps.map(g => g.to)), Infinity));
     const add = Math.max(0, last([...mine, ...more], then) - end), allHeld = [...held.values()].reduce((a, b) => a + b, 0);
     // The most of its slots it fills at once: fewer than its slots with tickets to spare means its own tickets wait on each other.
-    const peak = Math.max(0, ...spans.map(([x]) => spans.filter(([a, b]) => a <= x + 1e-9 && x < b - 1e-9).length));
+    // Worked out from the sorted starts and ends: a span holds x when it started by x and has not ended (a walk of every span for each span held the thread for 0.3 s on 3,000 tickets).
+    const starts = spans.map(s => s[0]).sort((a, b) => a - b), ends = spans.map(s => s[1]).sort((a, b) => a - b), upTo = (xs, v) => { let lo = 0, hi = xs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m] <= v) lo = m + 1; else hi = m; } return lo; };
+    const peak = Math.max(0, ...spans.map(([x]) => upTo(starts, x + 1e-9) - upTo(ends, x + 1e-9)));
     // Each stretch: its filed work first, and its expected work as the end of it, by their share of its agent-hours.
     const cut = i => run[i][1] - (run[i][1] - run[i][0]) * (parts[i].all ? parts[i].soon / parts[i].all : 0);
     const solid = run.map(([x], i) => [r2(x), r2(cut(i)), parts[i].n, r2(parts[i].all - parts[i].soon)]).filter((_, i) => parts[i].n), later = run.map(([, y], i) => [r2(cut(i)), r2(y), r2(parts[i].soon)]).filter(q => q[2] > 0);

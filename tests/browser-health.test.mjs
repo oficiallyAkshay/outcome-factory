@@ -145,6 +145,20 @@ test('part 6: the newest import line must be ok, with no prompt and the owner fi
   } finally { s.done(); }
 });
 
+test('part 6: one stale failed import line raises no alarm; a newer failed line does', async () => {
+  const s = setup();
+  try {
+    const file = join(s.stateDir, 'browser-imports.jsonl');
+    const line = at => `${JSON.stringify({ at, ok: false, prompt: false, same: true })}\n`;
+    writeFileSync(file, line(5));
+    await runHealth(s.ctx); await runHealth(s.ctx);
+    assert.equal(s.alarms.length, 0, 'the same line at the next check is not a second failure');
+    writeFileSync(file, line(6));
+    await runHealth(s.ctx);
+    assert.equal(s.alarms.length, 1); assert.match(s.alarms[0].text, /import/);
+  } finally { s.done(); }
+});
+
 test('no browser set, or not a Mac: the check says not set and raises nothing', async () => {
   const s = setup();
   try {

@@ -160,7 +160,7 @@ test('a run that waits for its open green pull request is kept; a closed, failin
   }
 });
 
-test('a save that fails leaves the run waiting and the next tick tries again', async () => {
+test('a save that fails leaves the run waiting and is tried again after 10 minutes, not at each pass', async () => {
   const w = world(), { db } = w;
   w.wait({ look: 1, until: far(db) });
   w.add(60 * HOUR);
@@ -169,6 +169,8 @@ test('a save that fails leaves the run waiting and the next tick tries again', a
   assert.equal(out.failed, 1);
   assert.equal(db.run('W-1#1').state, 'waiting');
   w.failSave = false;
+  assert.equal((await w.check()).ended.length, 0, 'not tried again within 10 minutes');
+  w.add(11 * 60_000);
   assert.equal((await w.check()).ended.length, 1);
 });
 

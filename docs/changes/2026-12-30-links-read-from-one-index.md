@@ -1,0 +1,1 @@
+**The engine checks the links of an outcome from one index of the board.** The filing check read every ticket of the board again for each "waits on" link, so one outcome with 476 links held the engine for over a second. It now builds one index and keeps it until any ticket changes. The answers are the same.

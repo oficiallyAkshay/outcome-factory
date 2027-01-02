@@ -48,6 +48,18 @@ export async function startCheck({ command, machine, version = null, file, now =
   return got;
 }
 
+// One record for a job start on another machine (the other Mac or a Railway cell), whose own start check the machine ran: same file and
+// same shape as an ask made here, under that machine's name. A file that cannot be written is left out: the job has already started or
+// been refused there.
+export function recordRemote({ machine, passed, reason, version = null, file, now = Date.now } = {}) {
+  if (!file || !machine) return false;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify({ at: now(), machine, version, passed: !!passed, cached: false, remote: true, ...(reason && { reason }) })}\n`);
+    return true;
+  } catch { return false; }
+}
+
 // The records of a file, oldest first. Throws when the file cannot be read or a line is not a record.
 export function readRecords(file) {
   const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l, i) => {

@@ -1,4 +1,5 @@
-// An unread proof backs off (src/proof-unread.mjs): each read waits twice the one before, up to a day; two reasons that differ only in a
+// An unread proof an agent reads backs off (src/proof-unread.mjs): each read waits twice the one before, up to a day, and a proof code
+// reads stays on its own clock; two reasons that differ only in a
 // number are one cause; once every ticket under the line is closed, six unread reads in a row (or a day of them on a daily proof) file
 // one fix ticket naming the cause and the machine; a pending read neither ends nor restarts a run; a cleared cause makes the line due at once.
 import { test } from 'node:test';
@@ -11,10 +12,13 @@ const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 2
 const proof = { target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 5, unit: 'minutes' },
   source: { type: 'command', command: 'echo 1', read: 'one number' }, readOn: 'engine Mac' };
 
-function world() {
+// The same proof read by an agent: each of its reads is a run, so its unread run backs off.
+const judged = { ...proof, source: { type: 'judged-text', text: 'the count', question: 'How many?', evidence: [{ type: 'command', command: 'echo 1', read: 'one number' }] }, readOn: 'anywhere' };
+
+function world(first = judged) {
   const clock = { now: T0 }, db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'G', body: '## Done when\n- Cmd [cmd]' });
-  db.setTypedProof('G', 1, proof);
+  db.setTypedProof('G', 1, first);
   const l = () => db.lines('G')[0];
   const unread = (at, extra = {}) => db.addCheckIns('G', 1, [{ unread: true, reason: 'the checkout is behind', made: at, began: at, ...extra }]);
   return { db, clock, l, unread };
@@ -35,13 +39,28 @@ test('each next read of an unread proof waits twice as long, up to a day', () =>
   assert.ok(gaps.slice(8).every(g => g === 1440), 'and never waits past a day');
 });
 
+test('an unread proof that code reads is read again on its own clock, however long its unread run', () => {
+  const { db, clock, l, unread } = world(proof);
+  let at = T0;
+  const gaps = [];
+  for (let i = 0; i < 12; i++) {
+    unread(at, { code: 'checkout-behind' });
+    clock.now = at;
+    const next = nextCheckOf(db, 'G', l(), { locked: false, now: at });
+    assert.equal(next.backoff, undefined, 'and its card names no longer wait');
+    gaps.push((next.at - at) / MIN);
+    at = next.at;
+  }
+  assert.ok(gaps.every(g => g === 5), `every gap is the 5 minute clock: ${gaps}`);
+});
+
 test('an edited proof is read on its own clock, not on the wait of the source it replaced', () => {
   const { db, clock, l, unread } = world();
   for (const m of [0, 10, 30, 70, 150]) unread(T0 + m * MIN, { code: 'checkout-behind' });
   clock.now = T0 + 150 * MIN;
   const next = () => (nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).at - clock.now) / MIN;
   assert.equal(next(), 160, 'five unread reads of one source wait 32 times the clock');
-  db.setTypedProof('G', 1, { ...proof, source: { ...proof.source, command: 'echo 2' } });
+  db.setTypedProof('G', 1, { ...judged, source: { ...judged.source, question: 'How many now?' } });
   assert.ok(next() <= 5, 'the new source is read at its next clock time');
   clock.now += 5 * MIN;
   unread(clock.now, { code: 'checkout-behind' });
@@ -157,7 +176,7 @@ test('a source that is pending files no fix ticket while its run is short, and s
 });
 
 test('a new engine copy reads again at once a command whose cause has no code, such as an indentation error', () => {
-  const { db, clock, l, unread } = world();
+  const { db, clock, l, unread } = world(proof);
   for (const m of [0, 10]) unread(T0 + m * MIN, { reason: 'the source could not be read: /bin/sh exited 1: IndentationError: expected an indented block after \'for\' statement on line 15' });
   clock.now = T0 + 11 * MIN;
   assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'clock', 'it waits before the new copy');
@@ -180,7 +199,7 @@ test('a changed interval makes a backed-off check due at once and starts its wai
   clock.now = T0 + 1270 * MIN + 1000;
   const next = () => nextCheckOf(db, 'G', l(), { locked: false, now: clock.now });
   assert.ok(next().at - clock.now > 12 * HOUR, 'the next read stands a day away');
-  db.setTypedProof('G', 1, { ...proof, trigger: { type: 'clock', every: 1, unit: 'minutes' } });
+  db.setTypedProof('G', 1, { ...judged, trigger: { type: 'clock', every: 1, unit: 'minutes' } });
   const n = next();
   assert.equal(n.kind, 'due', 'the new interval makes it due at once');
   clock.now += MIN;

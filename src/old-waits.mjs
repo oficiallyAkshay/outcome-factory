@@ -18,15 +18,25 @@ export const markKey = run => `oldwait:${run}`;                 // entry kind `o
 export const askKey = run => `oldwait:ask:${run}`;              // kv: the round asked, 'kept' (an open question was kept), 'closed' or 'none'
 export const readKeyOf = run => `oldwait:read:${run}`;          // kv: the last time the thing of a question was read
 export const exemptKey = run => `oldwait:exempt:${run}`;        // kv: { at } the last time the run was found to wait for its healthy pull request
+export const retryKey = run => `oldwait:retry:${run}`;        // kv: the time before which a save that was not whole is not tried again
+export const SAVE_RETRY_MS = 10 * 60_000;
 export const CLOSED = run => `oldwait:closed:${run}`;           // the key of the note that closes the question
 
-// The latest time a person or an outside event changed the ticket: its reopen, an answer or note of his, a pull request event, or the
-// engine's closing note of an age question (the age starts again from it).
 // The latest time a person changed the ticket: its reopen, an answer or note of his, or the engine's closing note of an age question.
 export function changeAt(db, id) {
-  let at = db.ticket(id)?.opened ?? 0;
-  for (const e of db.entries(id)) if ((fromOwner(e) || String(e.key ?? '').startsWith('oldwait:closed:')) && e.at > at) at = e.at;
-  return at;
+  const opened = db.ticket(id)?.opened ?? 0;
+  // Kept until an entry of a kind that can count is written: a pass that finds nothing new reads nothing here.
+  const kept = db.viewMemo('changeAt', ['answer', 'note', 'instruction'].map(k => `entries:${k}`), () => new Map()), key = `${id}\n${opened}`;
+  if (!kept.has(key)) kept.set(key, newestOwn(db, id, opened));
+  return kept.get(key);
+}
+// Only the kinds that can count (the closing note is a note), newest first, up to the first that does: every waiting run asks at each
+// pass, and a ticket's saved work is large to parse. Only an answer's body says whose it is.
+function newestOwn(db, id, opened) {
+  const rows = db.raw.prepare(`SELECT kind, key, CASE kind WHEN 'answer' THEN body END AS body, at FROM entries
+    WHERE ticket=? AND kind IN ('answer','note','instruction') AND at>? ORDER BY at DESC`).iterate(id, opened);
+  for (const r of rows) if (r.key.startsWith('oldwait:closed:') || fromOwner({ ...r, body: r.body && JSON.parse(r.body) })) return r.at;
+  return opened;
 }
 // The latest pull request event of each ticket (an outside event), read only when a wait is old enough to be let go.
 export const eventTimes = db => new Map(db.raw.prepare(`SELECT ticket, max(at) a FROM events WHERE type LIKE 'pr.%' GROUP BY ticket`).all().map(r => [r.ticket, r.a]));
@@ -73,9 +83,12 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
     const th = held.output?.thing;
     if (th?.type === 'ticket' && !thingFault(th) && (await readThing(db, th, readers)).state === 'open') { out.kept++; continue; }
     // The save comes first: a save that fails leaves the run waiting, and the next tick tries again.
+    // A save that is not whole waits 10 minutes before the next try: the run was tried at every pass, and each try wrote a record (one ticket
+    // held 18,877 of them, 2026-12-30).
+    if (now < Number(db.kv(retryKey(r.id)) ?? 0)) { out.failed++; continue; }
     let whole = false;
     try { whole = await save(r); } catch { whole = false; }
-    if (!whole) { out.failed++; continue; }
+    if (!whole) { db.kv(retryKey(r.id), String(now + SAVE_RETRY_MS)); out.failed++; continue; }
     const moved = db.tx(() => {
       if (!db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'age', stop: { reason: 'age', on: [] } })) return false;
       db.addEntry({ ticket: r.ticket, kind: 'oldwait', key: markKey(r.id), body: { run: r.id, sid: held.id, thing: held.output?.thing ?? null, since: rec.at, asked: held.output?.asked ?? null, picks: !!held.output?.picks } });

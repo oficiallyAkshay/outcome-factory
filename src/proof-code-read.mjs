@@ -2,7 +2,7 @@
 // the number its selector takes from it. No agent session is started for a typed source.
 import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, basename, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,7 @@ export const READERS = {
     return r.text();
   },
   file: (s, ctx) => ctx.read(s.path),
-  command: (s, ctx) => ctx.shell(s.command),
+  command: (s, ctx) => ctx.shell(s.command, ctx.sink),
   'board-query': async (s, ctx) => {
     if (!ctx.boardQuery) throw new Error('this engine has no board reader for a board-query');
     return ctx.boardQuery(s.query);
@@ -156,19 +156,30 @@ export function indentLostBody(command, err) {
   return lines.join('\n');
 }
 
+let detailN = 0;
+const DETAIL_MAX = 100;
+function keepDetail(file, sink) {
+  if (!file) return;
+  try { const d = JSON.parse(readFileSync(file, 'utf8')); if (Array.isArray(d)) sink.detail = d.slice(0, DETAIL_MAX); } catch {}
+  try { unlinkSync(file); } catch {}
+}
+
 export const defaultContext = (extra = {}) => ({
   gh: path => processKernel().gh(['api', path], { timeout: CODE_TIMEOUT, own: asksWho(path) }),
   fetch: url => http({ call: 'proof-read', target: new URL(url).host, timeout: CODE_TIMEOUT }, url),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
   // `grep -c` and `test` print their answer and exit 1 for "none": exit 1 with output and no error text is that answer, not a fault.
-  shell: command => {
-    const run = c => runTree('/bin/sh', ['-c', dropGnuTarOptions(c)], { cwd: homedir(), timeout: extra.commandTimeout ?? COMMAND_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } });
+  // sink: where a command may leave the detail behind its number. It reads the file named by OF_CHECKIN_DETAIL and writes JSON there;
+  // the check-in keeps it as `detail` (stdout stays the one number). `slots check --here-only` writes the counted runs so.
+  shell: (command, sink) => {
+    const file = sink ? join(tmpdir(), `of-detail-${process.pid}-${++detailN}-${Date.now()}.json`) : null;
+    const run = c => runTree('/bin/sh', ['-c', dropGnuTarOptions(c)], { cwd: homedir(), timeout: extra.commandTimeout ?? COMMAND_TIMEOUT, env: { ...(file ? { OF_CHECKIN_DETAIL: file } : {}), PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } });
     // A script that fails with a syntax error is run again after each repair that applies, up to five times: the brackets first, then one lost indent.
     const again = (c, e, n = 0) => {
       const next = SCRIPT_SYNTAX.test(String(e?.err ?? '')) && n < 5 ? (unescapeMarkdown(c) !== c ? unescapeMarkdown(c) : indentLostBody(c, e.err)) : null;
       return next ? run(next).catch(e2 => again(next, e2, n + 1)) : Promise.reject(e);
     };
-    return run(command).catch(e => again(command, e))
+    return run(command).catch(e => again(command, e)).then(out => { keepDetail(file, sink); return out; }, e => { keepDetail(file, sink); throw e; })
     .catch(e => { if (e?.code === 1 && String(e.out ?? '').trim() && !String(e.err ?? '').trim()) return e.out; throw e.code === 1 && !String(e.out ?? '').trim() && !String(e.err ?? '').trim() ? Object.assign(new Error('/bin/sh exited 1 with no output and no error text: the command found nothing, or failed without saying why'), { silentExit1: true }) : e; });
   },
   ...extra,
@@ -216,7 +227,8 @@ async function readSource(p, ctx) {
   if (why) return no({ unread: true, code: 'no-selector', reason: `the proof has no selector code can run: ${why}` });
   if (['file', 'command'].includes(s.type) && p.readOn !== ctx.machine) return no({ unread: true, code: 'other-machine', reason: `the source is read on ${p.readOn}, not on this machine (${ctx.machine})` });
   let text, silent = false;
-  try { text = await reader(s, ctx); } catch (e) { if (e?.silentExit1 && (/^(match|count)\b/.test(select) || (select === 'number' && ENDS_IN_SEARCH.test(s.command ?? '')))) { text = select === 'number' ? '0' : ''; silent = true; } else return no({ unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : SOURCE_PENDING.test(String(e?.err ?? e?.message ?? '')) ? { code: 'source-pending' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${moduleLine(e)}${String(e?.message ?? e).slice(0, 300)}` }); }
+  const sink = {};
+  try { text = await reader(s, { ...ctx, sink }); } catch (e) { if (e?.silentExit1 && (/^(match|count)\b/.test(select) || (select === 'number' && ENDS_IN_SEARCH.test(s.command ?? '')))) { text = select === 'number' ? '0' : ''; silent = true; } else return no({ unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : SOURCE_PENDING.test(String(e?.err ?? e?.message ?? '')) ? { code: 'source-pending' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${moduleLine(e)}${String(e?.message ?? e).slice(0, 300)}` }); }
   const nothing = silent || foundNothing(select, text);
-  try { return { checkIn: { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}`, ...(p.items ? selectItems(p.items, text) : {}) }, nothing }; } catch (e) { return { checkIn: { unread: true, reason: e.message }, nothing }; }
+  try { return { checkIn: { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}`, ...(p.items ? selectItems(p.items, text) : {}), ...(sink.detail ? { detail: sink.detail } : {}) }, nothing }; } catch (e) { return { checkIn: { unread: true, reason: e.message }, nothing }; }
 }

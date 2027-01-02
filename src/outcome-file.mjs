@@ -16,8 +16,10 @@ import { isGate } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
 import { writeProofs, writeReasons, reasonsOf, reasonKey } from './proof-write.mjs';
+import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 import { withEngine } from './proof-typed.mjs';
+import { givenProof } from './line-proof.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const text = x => String(x ?? '').trim();
@@ -94,7 +96,15 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
         head = reuseId;
         if (top) reusedTop = true;
         reusedHeads.add(head);
-        if (n.lines?.length) await addLines(db, adapters, head, lines); // a reuse with no lines named adds none: its tickets tie to a line it has
+        if (n.lines?.length) {
+          // A line a reuse adds is served by a ticket that names it, and each ticket sits on the line its title fits (src/round-lines.mjs).
+          const had = new Set(doneWhenDetail(db.ticket(head)?.body).map(l => norm(l.text))), tickets = (kids ?? []).filter(c => !isHeadNode(c));
+          const bare = lines.map((t, i) => ({ line: i + 1, text: t })).filter(l => !had.has(norm(lineTitle(l.text))) && !tickets.some(c => c.line === l.line));
+          if (bare.length && tickets.some(c => c.line != null)) throw new Error(`a line added to ${head} has no ticket: ${bare.map(l => `line ${l.line} ("${lineTitle(l.text)}")`).join('; ')}. Give each new line a ticket that names it, or leave the line out`);
+          const wrong = misplacedTickets(lines.map((t, i) => ({ line: i + 1, text: lineTitle(t) })), tickets.map((c, i) => ({ key: keyOf(c, i), title: c.title, line: c.line ?? null })));
+          if (wrong.length) throw new Error(`a ticket of the plan for ${head} sits on a line it does not serve: ${wrong.map(misplacedText).join('; ')}`);
+          await addLines(db, adapters, head, lines);
+        } // a reuse with no lines named adds none: its tickets tie to a line it has
         if (!db.entries(parentId, 'made').some(e => e.key === headKey)) db.addEntry({ ticket: parentId, kind: 'made', key: headKey, body: { id: head } });
       }
     }
@@ -114,7 +124,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     // Its typed proofs go on its lines through the one proof writer (src/proof-write.mjs), never into its text; a line that has a
     // proof keeps it (a repeat of the filing writes nothing new).
     const typed = (n.proofs ?? []).map(p => ({ line: mine.indexOf(norm(lineTitle(lines[p.line - 1]))) + 1, proof: p.proof }))
-      .filter(p => p.line >= 1 && !db.lines(head).find(l => l.line === p.line)?.proof);
+      .filter(p => p.line >= 1 && !givenProof(db.lines(head).find(l => l.line === p.line)));
     if (typed.length) writeProofs(db, head, typed, { machines, repoInfo: adapters.repoInfo, standard: true });
     // Its reasons are stored with the proofs, by the line's title. A line of the plan with neither is still filed; the receipt names it.
     if (n.lines?.length && n.children?.length) {

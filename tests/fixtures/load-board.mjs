@@ -5,9 +5,10 @@
 // is a process of its own (load-client.mjs). Each request's wait is printed in one table, with a fixed loop of the same machine as
 // its yardstick, so a slow CI Mac does not fail it by itself.
 import { spawn, fork } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { trialGuard, trialFile } from '../../src/trial.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../../src/db.mjs';
 
@@ -24,6 +25,12 @@ const CALIB_MIN_MS = 30;
 // A route is slow when its slowest 1 in 100 waits more than this many loops. On the live Mac (loop 28 to 50 ms) the tiny reads that
 // waited over 200 ms waited about 5 loops or more.
 export const SLOW_LOOPS = 5;
+// The reads of the window that the front process answers from the reader (lists, questions, runs, stats, lanes, next): 99 of 100 of each
+// are answered within 100 ms. On a runner as quick as the floor loop the limit of these routes is that 100 ms, not 5 loops (150 ms); a
+// slower runner keeps the loops, because its stalls are no fault of the reader. The test tries 3 windows before it fails a route.
+export const WINDOW_LIMIT_MS = 100;
+export const WINDOW_ROUTES = new Set(['GET /api/tickets (500)', 'GET /api/tickets (whole)', 'GET /api/questions (open)', 'GET /api/runs (200)', 'GET /api/runs (50)', 'GET /api/stats', 'GET /api/lanes', 'GET /api/next', 'GET /api/cells', 'GET /api/meters']);
+// The reads of one ticket are not in this set: they share a reader thread with the list builds, and on a loaded runner two of 100 passed 100 ms in 3 windows in a row (3 times in 7 days, 144 to 266 ms), so they keep the 5 loops of the yardstick.
 
 const BODY = 'The ticket text of a live board, as long as the mean one with its lines. '.repeat(36);
 const DETAIL = 'How the line is measured, where its reading comes from and what counts as met, as a live line says it. '.repeat(7);
@@ -36,7 +43,8 @@ export function board(path) {
   const tickets = [], cards = [];
   db.tx(() => {
     for (let g = 0; g < OUTCOMES; g++) {
-      db.upsertTicket({ id: `G-${g}`, source: 'test', title: `outcome ${g}`, job: 'review', intent: 'open', body: OUTCOME_BODY });
+      // The outcomes of the live board were made before every line got its own proof (src/line-proof.mjs): old data, so their lines hold none. `created: 0` says so.
+      db.upsertTicket({ id: `G-${g}`, source: 'test', title: `outcome ${g}`, job: 'review', intent: 'open', created: 0, body: OUTCOME_BODY });
       for (let k = 0; k < PER_OUTCOME; k++) {
         const id = `K-${g}-${k}`, n = g * PER_OUTCOME + k;
         const closed = (n % 100) / 100 < CLOSED_SHARE;
@@ -90,8 +98,11 @@ export const alive = () => [...started].filter(p => p.exitCode === null && p.sig
 export async function endAll() {
   const left = alive();
   const gone = left.map(p => new Promise(r => p.once('exit', r)));
-  for (const p of left) p.kill('SIGKILL');
+  // The front process is asked to end first (it removes the folder of its reader thread); what is still there after 2 s is killed.
+  for (const p of left) p.kill('SIGTERM');
+  const hard = setTimeout(() => { for (const p of left) if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL'); }, 2000);
   await Promise.all(gone);
+  clearTimeout(hard);
 }
 
 // A start step that does not answer within ms fails with a named, retryable error: a stuck start of the engine or the front (seen on CI
@@ -113,7 +124,8 @@ async function runOnce() {
   const { db: made, cards, running } = board(path);
   made.close();
   const built = Date.now() - began;
-  const child = track(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SLOW_TRACKER: '3000', OF_REPLAY_SOCKET: join(dir, 'engine.sock') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ paused: false }));
+  const child = track(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SLOW_TRACKER: '3000', OF_REPLAY_SOCKET: join(dir, 'engine.sock'), OF_REPLAY_CONFIG: join(dir, 'config.json') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
   child.on('error', () => {});
   const job = open(path, { log: () => {} });
   const timers = [];
@@ -121,7 +133,9 @@ async function runOnce() {
   try {
     const port = await within(new Promise((ok, no) => { child.once('message', m => ok(m.port)); child.once('exit', c => no(new Error(`the engine exited ${c}`))); }), 40_000, 'the engine');
     await new Promise(r => setTimeout(r, 1000)); // the engine's first tick has run before it names its port
-    // The window reads through the front process, as the app does live: the real src/front-main.mjs on the engine's socket.
+    // The window reads through the front process, as the app does live: the real src/front-main.mjs on the engine's socket. The reader answers
+    // only while the trial file has it on (a passed trial), as on the live board: this board's file says so.
+    { const g = trialGuard({ file: trialFile(path), root: join(dirname(fileURLToPath(import.meta.url)), '../..') }); g.register(); g.record('reader', { checks: 1, mismatches: 0 }); g.turnOn('reader'); }
     front = track(fork(FRONT, [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
     front.on('error', () => {});
     const frontPort = await within(new Promise((ok, no) => { front.once('message', m => (m.bound ? ok(m.bound) : no(new Error(m.failed ?? 'the front refused')))); front.once('exit', c => no(new Error(`the front exited ${c}`))); front.send({ socket: join(dir, 'engine.sock'), token: 't', db: path, web: null, port: 0 }); }), 40_000, 'the front');
@@ -146,7 +160,7 @@ async function runOnce() {
   } finally {
     for (const t of timers) { clearInterval(t); clearTimeout(t); }
     if (client && client.exitCode === null) client.kill('SIGKILL');
-    if (front && front.exitCode === null) front.kill('SIGKILL');
+    if (front && front.exitCode === null) { const ended = new Promise(r => front.once('exit', r)); front.kill('SIGTERM'); const hard = setTimeout(() => front.kill('SIGKILL'), 2000); await ended; clearTimeout(hard); } // SIGTERM: the front removes the folder of its reader thread
     if (child.exitCode === null && child.signalCode === null) {
       const gone = new Promise(r => child.once('exit', r));
       child.send({ stop: true });
@@ -162,16 +176,25 @@ async function runOnce() {
 export function table(samples, calibMs) {
   const byRoute = new Map();
   for (const [route, , ms] of samples) byRoute.set(route, [...(byRoute.get(route) ?? []), ms]);
+  // Each read route by the process that answered it (x-read-by: reader, kept or engine; none when the engine's own path answered with no name), and the share answered within 100 ms.
+  const parts = new Map();
+  for (const [route, , ms, by] of samples) { if (!route.startsWith('GET ')) continue; const k = `${route}\t${by || 'engine'}`, p = parts.get(k) ?? { n: 0, fast: 0 }; p.n++; if (ms <= WINDOW_LIMIT_MS) p.fast++; parts.set(k, p); }
+  const split = [`${'window read'.padEnd(32)} ${'answered by'.padEnd(10)} ${'n'.padStart(5)} ${'within 100 ms'.padStart(14)}`, ...[...parts].sort(([a], [b]) => a.localeCompare(b)).map(([k, p]) => { const [route, by] = k.split('\t'); return `${route.padEnd(32)} ${by.padEnd(10)} ${String(p.n).padStart(5)} ${`${p.fast} (${Math.round(100 * p.fast / p.n)}%)`.padStart(14)}`; })].join('\n');
   const at = (a, q) => a[Math.min(a.length - 1, Math.ceil(a.length * q) - 1)];
+  // Fewer than 100 reads cannot show a slowest 1 in 100: the longest of 4 stats reads is 1 in 4. One stall of a shared runner then fails a
+  // route (GET /api/stats, 4 reads, middle 14 ms, one at 177 ms, on main 2026-12-30), so a route of fewer than 100 reads is slow when its
+  // second longest read is over the limit: a stall of one read is not, two slow reads still are.
+  const top = a => a.length >= 100 || a.length < 2 ? at(a, 0.99) : a[a.length - 2];
   const loop = Math.max(calibMs, CALIB_MIN_MS), limit = SLOW_LOOPS * loop;
   const rows = [...byRoute].sort(([a], [b]) => a.localeCompare(b)).map(([route, all]) => {
     const a = all.sort((x, y) => x - y);
-    return { route, n: a.length, middle: at(a, 0.5), p99: at(a, 0.99), longest: a[a.length - 1], slow: at(a, 0.99) > limit };
+    const cap = WINDOW_ROUTES.has(route) && loop <= CALIB_MIN_MS ? Math.min(limit, WINDOW_LIMIT_MS) : limit;
+    return { route, n: a.length, middle: at(a, 0.5), p99: top(a), longest: a[a.length - 1], slow: top(a) > cap };
   });
   const tiny = byRoute.get('GET /api/version') ?? [];
   const text = [`${'route'.padEnd(32)} ${'n'.padStart(5)} ${'middle'.padStart(8)} ${'1 in 100'.padStart(9)} ${'longest'.padStart(8)}  (ms; slow above ${limit.toFixed(0)} ms = ${SLOW_LOOPS} loops of ${loop.toFixed(1)} ms)`,
     ...rows.map(r => `${r.route.padEnd(32)} ${String(r.n).padStart(5)} ${r.middle.toFixed(1).padStart(8)} ${r.p99.toFixed(1).padStart(9)} ${r.longest.toFixed(1).padStart(8)}${r.slow ? '  SLOW' : ''}`),
     `tiny reads over 200 ms: ${tiny.filter(ms => ms > 200).length} of ${tiny.length}; longest freeze: ${Math.max(0, ...tiny).toFixed(1)} ms (${(Math.max(0, ...tiny) / loop).toFixed(1)} loops)`,
-    `slow routes: ${rows.filter(r => r.slow).map(r => r.route).join(', ') || 'none'}`].join('\n');
+    `slow routes: ${rows.filter(r => r.slow).map(r => r.route).join(', ') || 'none'}`, split].join('\n');
   return { rows, text, loop, limit };
 }

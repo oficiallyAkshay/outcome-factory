@@ -1,0 +1,1 @@
+The window's reads that the front passes to a busy or restarting engine are answered from the copy the front holds after 1.5 s, marked stale, instead of waiting until the window gives them up. The reader's threads wait out a database lock at start, and the changes stream that a fault switched off comes back at the next reading, with its alarm cleared.

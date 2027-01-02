@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { parseList, updateAll, serveHelper, askHelper, receiverRepos, START_MS, UPDATE_LEAST_MS } from '../cell/receiver/config-repos.mjs';
+import { parseList, pushRules, updateAll, serveHelper, askHelper, receiverRepos, START_MS, UPDATE_LEAST_MS } from '../cell/receiver/config-repos.mjs';
 import { createService } from '../cell/receiver/index.mjs';
 import { exec } from '../cell/receiver/lib.mjs';
 import { checkSettings, serviceEnv } from '../cell/mac.mjs';
@@ -58,6 +58,14 @@ test('the list is checked, and unset is off', () => {
 	assert.deepEqual(parseList('[{"address":"example/rules","needs":["design"]}]'), [{ address: 'example/rules', name: 'rules', skills: [], needs: ['design'] }]);
 	for (const [bad, words] of [['x', /not JSON/], ['{}', /not a JSON array/], [[{ address: 'rules' }], /owner\/name/], [[{ address: 'example/bin' }], /cannot be a folder/],
 		[[{ address: 'a/rules' }, { address: 'b/Rules' }], /same name/], [[{ address: 'a/b', skills: ['../x'] }], /paths/], [[{ address: 'a/b', needs: 'design' }], /needs/], [[{ address: 'a/b', ref: 'x' }], /unknown field ref/]]) assert.throws(() => parseList(bad), words);
+});
+
+test('pushes of the list are checked, and a list that cannot be read allows no push', () => {
+	const pushes = { branches: ['notes/'], notes: ['me/inbox'] };
+	assert.deepEqual(pushRules(JSON.stringify([{ address: 'example/rules', pushes }, { address: 'example/other' }])), [{ address: 'example/rules', ...pushes }]);
+	assert.deepEqual(pushRules('nonsense'), []);
+	for (const bad of [{}, [], 'x', { branches: ['notes'] }, { branches: ['/'] }, { branches: ['../'] }, { notes: ['../x'] }, { notes: ['a/'] }, { notes: [] }, { main: ['x'] }])
+		assert.throws(() => parseList([{ address: 'example/rules', pushes: bad }]), /pushes must hold/, JSON.stringify(bad));
 });
 
 test('every listed repository is a real, read-only folder with no remote, and its skills are linked', async t => {

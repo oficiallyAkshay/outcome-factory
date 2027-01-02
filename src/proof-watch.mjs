@@ -42,7 +42,9 @@ export function stateOf(db, outcome, l, lock, now) {
   if (s.state === 'met' && l.state !== 'met') {
     if (lock.holding > 0) return { state: 'waiting', waitsOn: 'tickets', reason: `${s.reason}; the line closes when its ${lock.holding} build ticket${lock.holding > 1 ? 's are' : ' is'} done` };
     const { merged } = mergeOf(db, outcome, l, now);
-    if (merged != null && !checkIns.some(x => { const c = checkInOf(x); return c?.kind === 'value' && c.made > merged && meets(l.proof.target, valueOf(l.proof.target, c.value)); }))
+    // A check an agent judged carries the time of the work it read (a merge), which is before its ticket was marked done: it counts from when it began.
+    const readAt = (x, c) => (l.proof.source?.type === 'judged-text' ? Math.max(c.made, x.began ?? -Infinity) : c.made);
+    if (merged != null && !checkIns.some(x => { const c = checkInOf(x); return c?.kind === 'value' && readAt(x, c) > merged && meets(l.proof.target, valueOf(l.proof.target, c.value)); }))
       return { state: 'waiting', waitsOn: 'last-check', reason: `${s.reason}; the line closes at the first good reading after its last build ticket was done` };
   }
   // A line that runs until a date is never met before it: a good check-in keeps it at wait, a bad one shows as it does.

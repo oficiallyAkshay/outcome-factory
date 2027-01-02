@@ -1,0 +1,1 @@
+A bad live reading of the reader now stops the kept ticket list only, with one alarm. The front process is not restarted, the `reader` change is not switched off, and the other routes keep answering from the reader.

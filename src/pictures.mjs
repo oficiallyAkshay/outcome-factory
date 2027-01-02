@@ -249,6 +249,10 @@ const PAIR = /\b(?:before|after|pairs?)\b/i;
 const TOP = 0.06, WIDE_PAIR = 1.6, SIDES_CLOSE = 0.3;
 const blankTop = ({ width, height, gray }) => { const s = gray.subarray(0, Math.max(1, Math.round(height * TOP)) * width); let lo = 255, hi = 0; for (const v of s) { if (v < lo) lo = v; if (v > hi) hi = v; } return hi - lo <= CELL * 255; };
 
+// A choice that turns the look down is no design of its own: its picture may be the same one, and nothing is compared with it
+// (live, 2026-12-29: "Approve held boxes" and "Send back for another look" went back twice for looking alike).
+const TURNS_DOWN = /^(?:send (?:it |this )?back|not (?:yet|this)|change (?:it|(?:the|this) (?:look|design|drawing))$|redraw|draw (?:it )?again|another (?:look|idea)|reject)\b/i;
+
 // The faults of a look question's pictures, each a line for the agent: two options alike, a before and after that look the same,
 // and a before and after that does not say which side is which. `bytesOf(ref)`: the picture's bytes, or null; `nameOf(ref)`: its
 // file name.
@@ -261,7 +265,10 @@ export function lookFaults(choices = [], bytesOf, nameOf = () => '') {
   const alike = (a, b, what) => { const d = gap(a, b); if (d !== null && d < ALIKE) out.push(`${what} show the same thing (${measured(d)})`); };
   const list = (choices ?? []).filter(c => c && typeof c === 'object');
   const out = [];
-  const leads = list.map(c => [c.label, leadOf(c)]).filter(([, r]) => r);
+  const label = c => String(c.label ?? '').trim(), yes = list.filter(c => /^approve\b/i.test(label(c)));
+  // Two choices of which one approves: the other is the no, whatever its words are ("Change the look first").
+  const designs = list.length === 2 && yes.length === 1 ? yes : list.filter(c => !TURNS_DOWN.test(label(c)));
+  const leads = designs.map(c => [c.label, leadOf(c)]).filter(([, r]) => r);
   for (let i = 0; i < leads.length; i++) for (let j = i + 1; j < leads.length; j++)
     alike(leads[i][1], leads[j][1], `the pictures of "${leads[i][0]}" and "${leads[j][0]}"`);
   for (const c of list) {

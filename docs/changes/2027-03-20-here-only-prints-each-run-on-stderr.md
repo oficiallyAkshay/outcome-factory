@@ -1,0 +1,1 @@
+`slots check --here-only` now prints each counted run on stderr with the slot state that Railway and the Production Mac showed when this Mac took it (up or down, free or full, able to host or not). Stdout stays one number. Each start and go-on record keeps that state in a new `seen` column of `route_starts`; a run recorded before has none and says so.

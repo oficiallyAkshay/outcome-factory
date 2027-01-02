@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { assertValid } from '../src/schema.mjs';
-import { planFan, screensOf } from '../src/design-fan.mjs';
+import { planFan, drawNote, screensOf } from '../src/design-fan.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { keepPushFaults } from '../adapters/agent/cells.mjs';
 import { hiddenPictures, PLACE } from '../adapters/agent/remote.mjs';
@@ -41,8 +41,7 @@ test('planFan gives the style helper and one helper for each screen, each in its
   assert.match(nodes[1].task, /"result":"a quiet board"/);
 });
 
-test('one screen or none needs no helpers, a bad or repeated id is dropped, and an unknown plan is an error', () => {
-  assert.equal(planFan('design.draw', { outputs: outputs([screen('home')]) }), null);
+test('no screen list needs no helpers, a bad or repeated id is dropped, and an unknown plan is an error', () => {
   assert.equal(planFan('design.draw', { outputs: {} }), null);
   const bad = [screen('home'), screen('Home'), screen('../x'), screen('shared'), screen('home'), { id: 'nameless' }, screen('list')];
   assert.deepEqual(screensOf(outputs(bad)).map(s => s.id), ['home', 'list']);
@@ -50,26 +49,77 @@ test('one screen or none needs no helpers, a bad or repeated id is dropped, and 
   assert.throws(() => planFan('design.nothing', { outputs: {} }), /unknown helper plan: design\.nothing/);
 });
 
-test('the shipped design runbook starts the draw step with its helpers, in a session of its own', () => {
+test('one screen has one helper, no style helper, and the capture takes its pictures', () => {
+  const { nodes } = planFan('design.draw', { outputs: outputs([screen('main')]) });
+  assert.deepEqual(nodes.map(n => [n.id, n.after]), [['draw:main', []]]);
+  assert.doesNotMatch(nodes[0].task, /Other helpers|shared/);
+  assert.match(drawNote({ outputs: outputs([screen('main')]), helpers: true }), /OF_CAPTURE/);
+  // A failed review of it is mended by the session that drew it.
+  assert.equal(planFan('design.draw', { outputs: outputs([screen('main')]), sentBack: { round: 1, direction: 'quiet', faults: [{ screen: 'main', text: 'cut' }], screens: ['main'] } }), null);
+});
+
+test('the shipped design runbook starts the draw step with its helpers, and goes on in the session of the brief', () => {
   assert.equal(DRAW.fan, 'design.draw');
-  assert.equal(DRAW.session, undefined);
+  assert.equal(DRAW.session, 'brief');
   assertValid('runbook', RUNBOOK);
 });
 
+const faults = [{ screen: 'list', text: 'cut' }];
+const back = { round: 1, direction: 'quiet', faults, screens: ['list'] };
+const dropped = { ...back, round: 3, drop: true };
+// Home and Settings change; List only shows what Home holds.
+const affected = () => {
+  const out = outputs();
+  out.brief.design.area = { product: [{ id: 'home' }], changes: [{ screen: 'home' }, { screen: 'set' }], affects: [{ screen: 'list', because: 'home' }], requirements: ['quiet'] };
+  return out;
+};
+
+test('helpers draw only the first drawing and a dropped direction; any other redraw is the step agent alone', () => {
+  assert.deepEqual(Object.keys(planFan('design.draw', { outputs: outputs() })), ['nodes']);
+  assert.equal(planFan('design.draw', { outputs: outputs(), sentBack: back }), null);
+  assert.equal(planFan('design.draw', { outputs: outputs(), sentBack: { ...back, screens: ['home', 'list'] } }), null);
+  assert.equal(planFan('design.draw', { outputs: outputs(), sentBack: null }), null);
+  const drop = planFan('design.draw', { outputs: outputs(), sentBack: dropped });
+  assert.deepEqual(drop.nodes.map(n => n.id), ['style', 'draw:home', 'draw:list', 'draw:set']);
+  assert.deepEqual([drop.skip, drop.note], [['.report/design'], undefined]);
+});
+
 test('the drawing helpers take no pictures; the step agent takes all of them with one capture command', () => {
-  const faults = [{ screen: 'list', text: 'cut' }];
-  const first = planFan('design.draw', { outputs: outputs() });
-  const mend = planFan('design.draw', { outputs: outputs(), sentBack: { round: 1, direction: 'quiet', faults, screens: ['list'] } });
-  const drop = planFan('design.draw', { outputs: outputs(), sentBack: { round: 3, direction: 'quiet', faults, screens: ['list'], drop: true } });
-  for (const plan of [first, mend, drop]) {
-    assert.ok(plan.note.includes(`\n${commandOf('home', 'list', 'set')}\n`));
-    assert.match(plan.note, /Name in `pictures` the pictures it printed/);
-    for (const node of plan.nodes.filter(n => n.id.startsWith('draw:'))) {
+  for (const sentBack of [undefined, dropped]) {
+    for (const node of planFan('design.draw', { outputs: outputs(), sentBack }).nodes.filter(n => n.id.startsWith('draw:'))) {
       assert.match(node.task, /Take no pictures and write no picture script/);
       assert.match(node.task, /\?state=<name>[^\n]*full, empty\./);
       assert.doesNotMatch(node.task, /OF_CAPTURE/);
     }
   }
+  for (const sentBack of [undefined, null, back, dropped]) {
+    for (const helpers of [true, false]) {
+      const note = drawNote({ outputs: outputs(), sentBack, helpers });
+      assert.ok(note.includes(`\n${commandOf('home', 'list', 'set')}\n`));
+      assert.match(note, /retakes only the pictures of a screen whose page or style changed[^\n]*as reused\. Name every picture it printed in `pictures`/);
+      assert.match(note, /Only when the command cannot run at all/);
+      assert.equal(/elpers drew/.test(note), helpers);
+    }
+  }
+  assert.match(drawNote({ outputs: outputs(), sentBack: dropped, helpers: true }), /^The direction "quiet" is dropped\. Helpers drew every screen again/);
+  assert.equal(drawNote({ outputs: {}, sentBack: back }), '');
+  assert.equal(drawNote({ outputs: outputs([]) }), '');
+  assert.match(drawNote({ outputs: outputs([screen('home')]) }), /OF_CAPTURE/);
+});
+
+test('a redraw names the faulty screens and those their change can affect, and the capture knows where each comes from', () => {
+  const note = drawNote({ outputs: affected(), sentBack: { ...back, screens: ['home'] } });
+  assert.match(note, /in place\. Do not read the ticket again and do not draw a screen anew\./);
+  assert.match(note, /Edit these screens, which have the faults: Home \(home\)\. Their change can affect these screens: List \(list\)\. Look at them, and edit them only when a fix forces it\. Change no other screen\./);
+  assert.doesNotMatch(note, /Settings \(set\)|disagree/);
+  assert.match(note, /\{"id":"list","states":\["full","empty"\],"from":\["home"\]\}/);
+  assert.doesNotMatch(drawNote({ outputs: affected(), sentBack: back }), /can affect/);
+  const two = drawNote({ outputs: outputs(), sentBack: { ...back, screens: ['home', 'list'] } });
+  assert.match(two, /have the faults: Home \(home\), List \(list\)\. Change no other screen\./);
+  const unnamed = drawNote({ outputs: outputs(), sentBack: { round: 1, direction: 'quiet', faults: [{ text: 'flat' }] } });
+  assert.match(unnamed, /Not every fault names a screen: fix each fault where you see it/);
+  const owner = drawNote({ outputs: outputs(), sentBack: null });
+  assert.match(owner, /owner's words sent the drawing back[^\n]*in place[^\n]*Change what those words name/);
 });
 
 test('the step agent gets the path of the capture', async () => {
@@ -147,6 +197,8 @@ test('only the helper whose file the push check refused draws again, and it is t
   await go();
   assert.deepEqual(calls.slice(next).map(kindOfCall), ['main']);
   assert.match(calls.at(-1), /ok/);
+  assert.match(calls.at(-1), /A "private-path" is a path of a home folder[^\n]*grep -rnE/, 'the step agent is told how to find a path the check does not name');
+  assert.doesNotMatch(calls[first], /home folder of a real machine/, 'a private word is no path');
   // The same line refused again: its second drawing is no use either.
   keepPushFaults(db, 'D', 'push refused: at private-word history:89abcdef:.report/design/list/index.html:40');
   const last = calls.length;
@@ -213,7 +265,19 @@ process.stdout.write(${JSON.stringify(`${DONE}\n`)});
   assert.match(got.prompt, /brings the folder \.report\/design back by itself/);
   assert.doesNotMatch(got.prompt, /Pictures and reports:/);
   assert.deepEqual(out.helpers, [{ id: 'style', state: 'done', ms: 5 }]);
+  // A redraw has no helpers, and its agent reads the same words: the machine brings the pictures back.
+  writeFileSync(runner, `import { readFileSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), prompt: readFileSync(0, 'utf8') }));
+process.stdout.write(${JSON.stringify(`${DONE}\n`)});
+`);
+  db.addEntry({ ticket: 'D', kind: 'note', key: 'design-fail:D#1:quiet:1', body: { text: 'x', direction: 'quiet', round: 1, faults: [{ screen: 'list', text: 'cut' }], screens: ['list'] } });
+  await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
+  const redraw = JSON.parse(readFileSync(log, 'utf8'));
+  assert.ok(!redraw.args.includes('--helpers'));
+  assert.match(redraw.prompt, /brings the folder \.report\/design back by itself/);
+  assert.doesNotMatch(redraw.prompt, /Pictures and reports:/);
 });
+
 
 test('the whole drawing goes to the next step: its stylesheet too, screened, and every screen folder', async () => {
   const { origin, dir } = clone();
@@ -229,4 +293,15 @@ test('the whole drawing goes to the next step: its stylesheet too, screened, and
   const r = await carry({ git, push: async a => sh(dir, 'push', ...a), dir, ref: 'refs/of/carried/b', paths, words: async () => ['aaaa'] });
   assert.match(r.reason, /outbound screen stopped \.report\/design\/shared\/style\.css/);
   assert.equal(sh(origin, 'for-each-ref', 'refs/of').trim(), '');
+});
+
+test('a redesign of a screen that exists starts from its saved page and may change its layout; any other change keeps it', () => {
+  const o = outputs([screen('main')]);
+  Object.assign(o.brief.design, { path: 'change', today: [{ screen: 'main', page: '.report/design/today/main/index.html' }] });
+  const words = redesign => [planFan('design.draw', { outputs: o, redesign }).nodes[0].task, drawNote({ outputs: o, redesign })];
+  const [task, note] = words(true);
+  assert.match(task, /Copy it to \.report\/design\/main\/index\.html as your start\. This ticket is a redesign/);
+  assert.doesNotMatch(task, /change only what the ticket names\. Everything else stays/);
+  assert.match(note, /^This ticket is a redesign/);
+  for (const w of words(false)) assert.doesNotMatch(w, /is a redesign/);
 });

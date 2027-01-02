@@ -20,17 +20,17 @@ export function chromeFor() {
   return null;
 }
 
-export async function startChrome(chrome, port) {
+export async function startChrome(chrome, port, extra = []) {
   const dir = mkdtempSync(join(tmpdir(), 'of-real-chrome-'));
-  const child = spawn(chrome, ['--headless=new', '--no-startup-window', `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`, '--no-first-run', '--disable-gpu'], { stdio: 'ignore' });
+  const child = spawn(chrome, ['--headless=new', '--no-startup-window', `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`, '--no-first-run', '--disable-gpu', ...extra], { stdio: 'ignore' });
   // A loaded runner can take longer than 10 seconds to start Chrome: wait up to 60, and fail here with the reason, never later with "fetch failed".
   let ready = false;
   for (let i = 0; i < 600 && !ready; i++) {
     try { ready = (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) })).ok; } catch { /* not yet */ }
     if (!ready) await new Promise(r => setTimeout(r, 100));
   }
-  if (!ready) { child.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); throw new Error(`Chrome gave no debugging answer on port ${port} within 60 seconds`); }
-  return { pid: child.pid, dir, http: `http://127.0.0.1:${port}`, stop: async () => { child.kill('SIGKILL'); await new Promise(r => setTimeout(r, 200)); rmSync(dir, { recursive: true, force: true }); } };
+  if (!ready) { child.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 }); throw new Error(`Chrome gave no debugging answer on port ${port} within 60 seconds`); }
+  return { pid: child.pid, dir, http: `http://127.0.0.1:${port}`, stop: async () => { child.kill('SIGKILL'); await new Promise(r => setTimeout(r, 200)); rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 }); } };
 }
 
 // Two sites: `app` (127.0.0.1) and `idp` (localhost). The app's page has a button to the idp; the idp's page has a button back with a cookie set.

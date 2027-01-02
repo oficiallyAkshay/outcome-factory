@@ -52,7 +52,7 @@ import { wroteOn, takeNote, repost, answer, ask, settleUnneededSteps, trackerCau
 import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
-import { recordFail, clearStuckAlarms, clearOldMergeAlarms, releaseOldLookHolds, releaseOldLandingHolds } from './step-fails.mjs';
+import { handledSince, holdEnded, recordFail, clearStuckAlarms, clearOldMergeAlarms, releaseOldLookHolds, releaseOldLandingHolds } from './step-fails.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
@@ -84,7 +84,6 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 const OUTAGE_WINDOW_MS = 5 * 60_000; // the same fault on two tickets within this long is an outage
-import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, replayCulprits, nextMainLook, offRepos, isRepair, LOOK_GAP_MS } from './main-red.mjs';
 import { urgentTicket as urgentByTree } from './board-facts.mjs';
 import { spreadAt, SPREAD_MS } from './spread.mjs';
@@ -168,9 +167,6 @@ export function createController(db0, cfg) {
   const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call', undefined, 'transient', { late: true }); } finally { touchTick(db); } }; // a fresh mark is left alone, so a quiet tick writes nothing
   const configure = next => { ({ lanes = lanes, slots = slots, sideJobs = sideJobs, pools = pools, paused = paused, runbooks = runbooks } = next); reconfigured = true; db.wake(); };
   const proc = cfg.process ?? null;
-  // The shared watcher: started on the first job and on each tick while the switch is on, so one that died is started again.
-  // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
-  const sharedWatcher = () => { try { return proc && cfg.watcher?.on() ? ensureWatcher(cfg.watcher.dir) : null; } catch { return null; } };
   const live = new Map(); // run id -> { done: Promise, child? }
   const hashes = new WeakMap(); // a runbook -> the hash of its bundle and the runbooks under it (hashOf)
   let farWas = null; // the other machine's last hold, logged when it changes
@@ -178,6 +174,7 @@ export function createController(db0, cfg) {
   const PICK_WAIT = 'pickwait:'; // ticket -> when a pick first left a slot to waiting runs: its own wait, so older waits go first
   const slotHeld = new Set(); // tickets the last plan pass found without a free slot: only a mark of that pass says a look waits for a slot
   let heatSeen; // the heat verdict the restart marks last read (a value in meta: no table token shows it)
+  let passedNow = new Set(); // the tickets the last plan passed over for want of a place
   const leftBy = new Map(); // ticket -> { cause, line }: why the last start pass left a picked ticket waiting (read by the idle-wait record)
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
   let engineAt = 0, sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
@@ -232,7 +229,7 @@ export function createController(db0, cfg) {
   let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   // At start, a new engine version runs each step held on a failure once more (src/until.mjs).
-  const mend = (() => { try { return mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version }); } catch (e) { return { error: e.message ?? e, rerun: [] }; } })();
+  const mend = (() => { try { return mendWaits(db, { recheck, version: cfg.version === undefined ? VERSION : cfg.version, holdGone: (ticket, sid) => { const h = handledSince(db, ticket, sid, 'hold').at(-1); return !!h && holdEnded(db, ticket, sid, h.body.at ?? 0); } }); } catch (e) { return { error: e.message ?? e, rerun: [] }; } })();
   // Each wait names its thing, typed (src/thing.mjs): one stored before that gets it from its `until`; one with none runs its step once.
   try { const typed = typeWaits(db); if (typed.once.length) log(`waits: ${typed.once.length} named no thing that can end them and run their step once`); } catch (e) { log(`waits not typed: ${e.message ?? e}`); }
   if (mend.error || mend.rerun.length) log(mend.error ? `waits not mended: ${mend.error}` : `waits: ${mend.rerun.length} held on a failure run again for this version`);
@@ -386,9 +383,7 @@ export function createController(db0, cfg) {
     if (policy.jobKill != null) args.push('--kill-grace', String(policy.jobKill));
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
-    // While the trial switch `watcher` is on, the job tells the one shared watcher (src/job-watcher.mjs) what it starts.
-    const sock = sharedWatcher();
-    const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true, ...(sock && { env: { ...process.env, OF_WATCHER: sock } }) });
+    const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
     const done = new Promise(ok => {
       let ended = false;
       // 'exit' and a spawn 'error' (EAGAIN, ENOMEM, EMFILE: no 'exit' follows) take the same died-before-start path, once.
@@ -509,6 +504,9 @@ export function createController(db0, cfg) {
       const cut = db.entries(r.ticket, 'stopped').filter(e => e.body?.run === r.id).reduce((m, e) => Math.max(m, e.at), -Infinity);
       if (db.entries(r.ticket, 'saved').some(e => e.body?.run === r.id && e.body.whole === true && e.at >= cut)) return;
     }
+    // Nor is a save that equals the run's last one, with no stop between: a waiting run was saved about once a minute for 3 days, 9,647 times (live 2026-12-30).
+    const last = db.entries(r.ticket, 'saved').findLast(e => e.body?.run === r.id), same = b => JSON.stringify([b.head, b.files, b.leftOut, b.kept, b.commits, b.whole === true]);
+    if (last && same(last.body) === same(JSON.parse(JSON.stringify(saved))) && !db.entries(r.ticket, 'stopped').some(e => e.body?.run === r.id && e.at > last.at)) { db.kvDelete(`finished:${r.id}`); return; }
     const n = db.raw.prepare('SELECT count(*) c FROM entries WHERE ticket=? AND key LIKE ?').get(r.ticket, `saved:${r.id}:%`).c + 1;
     const end = r.ended ?? db.now(), by = r.withdrawn_by;
     db.addEntry({ ticket: r.ticket, kind: 'saved', key: `saved:${r.id}:${n}`, body: { run: r.id, cause: cause ?? (by ? `withdrawn:${by}` : r.end_reason ?? r.state), head: saved.head, files: saved.files, leftOut: saved.leftOut, kept: saved.kept, commits: saved.commits,
@@ -1000,6 +998,7 @@ export function createController(db0, cfg) {
     log(`event ${ev.key} failed: ${e.message ?? e}`);
     try {
       if (isNetStall(e)) return db.holdEvent(ev.key, pol('eventRetry')); // a stalled network passes: no count, no drop, no alarm
+      if (e?.rateLimited) return db.holdEvent(ev.key, pol('eventRetry'), e.retryAt); // GitHub's spent limit passes at its reset: wait for it, no count, no drop, no alarm
       if (!db.failEvent(ev.key, pol('eventTries'), pol('eventRetry'))) return;
       const p = ev.payload ?? {};
       // Always an alarm: an event with no stored ticket (a UI upsert, a tracker upsert not yet stored) would leave no trace.
@@ -1057,7 +1056,6 @@ export function createController(db0, cfg) {
     // Once, in the background: the sizes of the files of the questions open before they were stored (src/attachment-sizes.mjs).
     if (!db.meta('attachment_sizes')) { db.meta('attachment_sizes', '1'); backfillSizes(db, { log }).catch(() => {}); }
     mayAnswers.clear();
-    sharedWatcher();
     // A full check also writes each met line's event again if it is not there (src/proof-schedule.mjs).
     if (fullCheck.begin(db.now(), reconfigured || (wasPaused && !paused))) forgetMet(db);
     reconfigured = false;
@@ -1263,7 +1261,7 @@ export function createController(db0, cfg) {
     else db.clearAlarm?.('railway-only:no-cells');
     const sig = JSON.stringify(far ?? null);
     if (engineAt === 0 || db.now() - engineAt >= ASK_EVERY_MS) { engineAt = db.now(); putEngine(db0, { far, repoKeys: Object.keys(cfg.repoMap ?? {}), version: VERSION }); } // the engine Mac sends its own sheet every ask interval, whatever the other asks do
-    if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || db.kv(ASK_NOW) !== null || db.now() - sheetAt >= ASK_EVERY_MS)) {
+    if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || (db.kv(ASK_NOW) !== null && !(Number(db.kv(ASK_NOW)) > db.now())) || db.now() - sheetAt >= ASK_EVERY_MS)) {
       sheetSig = sig; sheetAt = db.now(); sheetBusy = true; db.kvDelete(ASK_NOW);
       const keys = Object.keys(cfg.repoMap ?? {});
       askSheets(db0, { far, repoKeys: keys, repoNames: repoNamesOf(cfg.repoMap), version: VERSION, runner: runnerVer, runnerRepos: () => adapters.agent.repoList().catch(() => null), update: adapters.agent.sheetUpdate && (p => adapters.agent.sheetUpdate(p)), cells: burstCells(db) }, host => adapters.agent.sheetAsk(host))
@@ -1423,6 +1421,7 @@ export function createController(db0, cfg) {
     const { picks, refused, passed, waitingReviews } = scheduled(db, { ...hot, seat, waitingHere, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     // A ticket the plan passed over for want of a place waits from now: a run that comes to wait after it goes behind it, whatever the pass.
     slotHeld.clear();
+    passedNow = new Set(passed ?? []);
     for (const id of passed ?? []) { slotHeld.add(id); if (db.kv(`${PICK_WAIT}${id}`) === null) db.kv(`${PICK_WAIT}${id}`, db.now()); }
     // The tickets the plan found no slot for: a review waits, and a build that may run only here keeps a slot for itself.
     try {
@@ -1492,7 +1491,7 @@ export function createController(db0, cfg) {
         if (!(isHome(where) ? goOn(db, { id: runId, ticket: ticket.id, job: ticket.job, lane }, cellsOf(), start) : start())) return false;
         markPlace(db, where, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
-        try { if (!side) recordRoute(db, { run: runId, ticket: ticket.id, kind: 'start', took: where, could: decided.could }); } catch (e) { log(`route not recorded: ${e.message ?? e}`); }
+        try { if (!side) recordRoute(db, { run: runId, ticket: ticket.id, kind: 'start', took: where, could: decided.could, seen: decided.seen }); } catch (e) { log(`route not recorded: ${e.message ?? e}`); }
         try { recordMacStart(db, { run: runId, ticket, where }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         return true;
       });
@@ -1515,7 +1514,7 @@ export function createController(db0, cfg) {
       if (Object.values(free).some(n => Number(n) > 0)) try {
         const explain = explainer(db, layoutOf(lanes, slots, pools), { paused: false, seat: () => s, remote: far }).explain;
         ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line')
-          .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text, ...(leftBy.get(x.t.id) ?? { cause: 'not-picked', line: 'src/controller.mjs plan pass: the ticket was not among the picks' }) }));
+          .map(x => ({ ticket: x.t.id, streamFull: !!x.w.streamFull, places: s.could(x.t, false, 0, null), rule: x.w.text, ...(leftBy.get(x.t.id) ?? (passedNow.has(x.t.id) ? { cause: 'no-place-in-plan', line: 'src/controller.mjs plan pass: the plan found no free place of its kind when its turn came, though a place is free now' } : { cause: 'not-picked', line: 'src/controller.mjs plan pass: the ticket was not among the picks' })) }));
       } catch (e) { log(`ready waits not read: ${e.message ?? e}`); }
       // Heat leaves no free slot here, but one proof check or review may start above the heat limit (src/place.mjs aboveCap).
       const hot = !outage && !load?.busy && !(Number(free["local"]) > 0) && aboveCap(db, { total, remote: far, localCap: caps().local });
@@ -1602,6 +1601,8 @@ export function createController(db0, cfg) {
   async function startProofChecks(stopped) {
     // A press of Check now that has not ended and has no read running here (the engine started again) is read again (src/check-presses.mjs).
     resumePresses(db, p => { readPress(db, p, { ctx: readContext(adapters), adapters }).catch(e => log(`press ${p.id} read failed: ${e.message ?? e}`)); });
+    // The job `waiting` is gone (the proof check writes the waits): a run an older engine left open ends here, never resumed with no runbook.
+    for (const r of db.openRuns()) if (r.job === 'waiting') db.moveRun(r.id, ['running', 'waiting', 'interrupted'], 'cancelled', { reason: 'withdrawn' });
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start
     const heldOnSlot = (d, why) => { if (db.kv(`${HELD_ON}${d.outcome}`) !== why) db.kv(`${HELD_ON}${d.outcome}`, why); };
@@ -1648,6 +1649,8 @@ export function createController(db0, cfg) {
       const goesFar = awayHost(away) && roomOn(db, away);
       const wait = goesFar ? null : hereWait(use, lane, { anyStream: cap === 0, check: !(d.manual || d.asked || pressed.has(d.outcome)) });
       if (wait) {
+        // A live check that waits while the production Mac has a free slot is a wait for the engine's Mac (src/mac-starts.mjs).
+        try { markMacWait(db, t ?? { id: d.outcome }, far, !!far && far.slots - cells(db).remote.length > 0, PROOF_JOB); } catch (e) { log(`mac wait not marked: ${e.message ?? e}`); }
         heldOnSlot(d, wait);
         waiting(d, 'an account', wait);
         if (lane != null && cap > 0 && use.limit > 0) waitingHere.add(lane);
@@ -1663,6 +1666,7 @@ export function createController(db0, cfg) {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
         if (goesFar) markPlace(db, away, runId);
         checkStarted(db, d.outcome, runId, { quiet });
+        try { recordMacStart(db, { run: runId, ticket: t ?? { id: d.outcome }, where: goesFar ? away : homeKey(), job: PROOF_JOB }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         proofWaited(db, d, runId, heldOn);
         return true;
       });

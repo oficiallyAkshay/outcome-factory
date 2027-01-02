@@ -1,0 +1,1 @@
+A ticket list query the front does not keep yet (a state, another page size) is answered by the reader thread from the database, never by the engine's busy thread, and is kept from then on, so a window's first read of it no longer waits for a board pass.

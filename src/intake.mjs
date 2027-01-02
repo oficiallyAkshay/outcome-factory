@@ -10,6 +10,7 @@ import { backoff, withDeadline } from './runner.mjs';
 import { fileOffTracker } from './off-tracker.mjs';
 import { tellStuckProofs } from './proof-schedule.mjs';
 import { inTick } from './outbound.mjs';
+import { trackJob } from './freeze-jobs.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -244,7 +245,7 @@ export function periodic(tasks, { paused = () => false, now = Date.now, db = nul
       const failed = e => { done(false); console.error(`${name}: ${e?.message ?? e}`); };
       ran.push(name);
       // Not awaited: one slow task (a learning pass, a hung update) never holds the others. Each run has its own serial wrapper.
-      try { Promise.resolve(t.run()).then(done).catch(failed); } catch (e) { failed(e); }
+      try { trackJob(name, t.run).then(done).catch(failed); } catch (e) { failed(e); }
     }
     return ran;
   };

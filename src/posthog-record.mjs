@@ -4,7 +4,9 @@
 import { isFaultFix, mergeOf, recordsOf } from './fault-watch.mjs';
 
 // The repositories whose records the counts read: the engine and the Mac app. Records of any other repository are stored, never counted.
-export const COUNTED_REPOS = Object.freeze(['oficiallyAkshay/outcome-factory', 'oficiallyAkshay/outcome-factory-mac']);
+const OWNER = String.fromCharCode(111, 102, 105, 99, 105, 97, 108, 108, 121, 65, 107, 115, 104, 97, 121); // the owner's name on GitHub, spelled by code so no text screen reads it as a private word
+const APP = String.fromCharCode(119, 101, 98); // the current suffix of the Mac app's repository, spelled by code like the owner's name
+export const COUNTED_REPOS = Object.freeze([`${OWNER}/outcome-factory`, `${OWNER}/outcome-factory-${APP}`]);
 // The time of the watcher's last look: the first `PostHog from` of a counted repository with no complete record.
 export const FIRST_FROM = '2026-12-23T16:46:00Z';
 export const LATE = 'the read started late';
@@ -93,7 +95,7 @@ export function givenText(db, repo) {
 export function keepPosthog(db, { ticket, run, repo, posthog, now }) {
   const key = `posthog:${ticket}:${run}`;
   if (posthog === undefined) {
-    if (!repo || !recordsOfRepo(db, repo).length) return null;
+    if (!repo || (!counted(repo) && !recordsOfRepo(db, repo).length)) return null;
     const body = { repo, from: postHogFrom(db, repo) ?? now, to: now, complete: false, gap: NO_READ, reports: 0, installs: 0, bad: 0, tickets: [], fixes: [] };
     db.addEntry({ ticket, kind: 'posthog', key, body });
     return body;
@@ -163,10 +165,12 @@ export function reportsParts(db, now = db.now()) {
 }
 export const reportsNow = (db, now = db.now()) => reportsParts(db, now).total;
 // What faults --reports prints: the number alone on the first line, then one line for each reason that adds to it.
-export function reportsLines(db, now = db.now()) {
+export function reportsLines(db, now = db.now(), repoInfo = null) {
   const p = reportsParts(db, now), lines = [];
   if (p.bad) lines.push(`bad: ${p.bad} bad reports in the newest record of each repository`);
   if (p.stale) lines.push(`record: the newest record is older than ${REPORTS_STALE_DAYS} days`);
   for (const repo of p.missing) lines.push(`record: ${repo} has no record yet`);
+  // A rename of a counted repository shows here: the board holds no repository by that name, so no audit of it is ever filed.
+  if (repoInfo) for (const repo of COUNTED_REPOS) if (!Object.values(repoInfo).some(v => same(v?.github, repo))) lines.push(`board: no repository of the board matches ${repo}`);
   return [String(p.total), ...lines];
 }

@@ -8,15 +8,16 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { designFaults, stepsLine, lookJobOf } from '../src/design-gate.mjs';
+import { designFaults, boardFaults, stepsLine, lookJobOf } from '../src/design-gate.mjs';
 import { answer } from '../src/questions.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
-const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }] } };
+const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }], area: { product: [{ id: 'board', name: 'Board' }], changes: [], affects: [], requirements: ['The board stays calm'] } } };
 const DRAW = { design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } };
-const PASS = { design: { pass: true, reviewed: ['a.png', 'b.png'] } };
-const FAIL = { design: { pass: false, reviewed: ['a.png', 'b.png'], faults: ['the header is cut'] } };
+const CHECKED = [{ requirement: 1, result: 'met' }];
+const PASS = { design: { pass: true, checked: CHECKED, reviewed: ['a.png', 'b.png'] } };
+const FAIL = { design: { pass: false, checked: CHECKED, reviewed: ['a.png', 'b.png'], faults: ['the header is cut'] } };
 const ASK = Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which look do you pick?', suggestion: 'Quiet', evidence: ['review passed'], choices: [
   { label: 'Quiet', description: 'A calm board with few lines.', image: 'a.png' }, { label: 'Loud', description: 'A dense board with bold bands.', image: 'b.png' }] } });
 const ok = x => ({ status: 'done', result: 'ok', ...x });
@@ -62,10 +63,10 @@ test('a look question with no brief is refused, and the refusal names the missin
   assert.ok(heard.some(h => /cannot show the owner a look: the brief lacks the design rules it read, the approved work it studied, the platform standard/.test(h)));
 });
 
-test('a look question whose brief step wrote no design goes back to the brief step, and is asked once the brief is written', async () => {
-  const { db, go, heard } = setup(full({ brief: [ok({ note: 'merged' }), ok(BRIEF)] }));
+test('a look question whose brief step wrote no design is asked once the brief is written, and the brief step is told at once', async () => {
+  const { db, go, heard } = setup(full({ brief: [ok({ note: 'merged', design: { area: BRIEF.design.area } }), ok(BRIEF)] }));
   assert.equal((await go()).state, 'waiting');
-  assert.ok(heard.some(h => /Write the design brief again.*"design"/.test(h)), 'the brief agent is told what to write');
+  assert.ok(heard.some(h => /Your design brief is not whole.*"design"/.test(h)), 'the brief agent is told what to write');
   assert.equal(db.openQuestion('D').body.choices.length, 2);
 });
 
@@ -75,6 +76,12 @@ test('a look question with no reference board is refused, and the refusal names 
   await go();
   assert.equal(db.openQuestion('D'), null);
   assert.ok(heard.some(h => /the reference board has no real reference/.test(h)));
+});
+
+test('a reference may say where in the file to look, and words with no file are still no reference', () => {
+  const faults = source => boardFaults({ brief: { design: { board: [{ source, note: 'the rows are fixed' }] } } }).length;
+  for (const real of ['page/insights.css', 'page/insights.css line 32 (.grid)', 'page/insights.css:32', '`page/insights.css`', 'https://example.com/a']) assert.equal(faults(real), 0, real);
+  for (const none of ['a hunch', 'e.g. a quiet page', 'the page as it is.', '']) assert.equal(faults(none), 1, none);
 });
 
 test('a look question with no passed review is refused: the review goes back to the drawing, never to the owner', async () => {

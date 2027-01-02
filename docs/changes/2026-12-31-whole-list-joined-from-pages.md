@@ -1,0 +1,1 @@
+The window's first read of the whole short ticket list is joined from the short pages the front keeps, so it is answered within 100 ms instead of waiting for the reader to build the whole board (3 s at 10,900 tickets); the load test now reads the whole list too.

@@ -18,7 +18,7 @@ const BODY = '## Done when\n- Post 20 has 3 readings [post-reads]\n- Ship the ed
 function world() {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, intent: 'open', title: 'Desk goal', body: BODY });
   db.setTypedProof('G', 1, typedProof({ target: { comparison: '>=', number: 3, unit: 'count' } }));
   db.judgeLines('G', 'r0', [{ line: 1, state: 'wait', next: T0, value: '0', method: 'desk' }]);
   return { db, clock, adapters: { tracker: local({ db }) } };

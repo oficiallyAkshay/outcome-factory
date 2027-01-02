@@ -4,7 +4,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, ordersOwed, giveInstructions, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, askFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, ordersOwed, giveInstructions, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { refuseCut } from './runner.mjs';
@@ -29,7 +29,8 @@ import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, coveredKeys, wholePlan, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { recordPull } from './pull-record.mjs';
-import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
+import { gapsOnly } from './router.mjs';
+import { gapLines, GAPS, GAP_WAIT } from './gap-lines.mjs';
 import { ended } from './board-facts.mjs';
 import { handledSince } from './step-fails.mjs';
 import { noteFixMerged } from './fault-watch.mjs';
@@ -50,6 +51,7 @@ import { event, time } from './until.mjs';
 import { engineUploaded } from './ticket-files.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 import { clock } from './time.mjs';
+import { givenProof } from './line-proof.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -280,7 +282,7 @@ export function builtins(adapters, rules = {}) {
     'github.unlanded': unlanded,
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
-    'outcome.children': reads(({ db, ticket }) => {
+    'outcome.children': reads(({ db, run, ticket }) => {
       // The owner's answer at a watched line's date is written first, so this review reads the lines as he left them.
       applyWatchAnswer(db, ticket.id, rules.policy ?? DEFAULT_POLICY, adapters.tracker?.name);
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
@@ -291,7 +293,7 @@ export function builtins(adapters, rules = {}) {
       // What each finished child left open, its result and how its earlier attempts ended: what the review files from. The newest child
       // first, the open parts of every child before any result; the results take at most half of the room, so the reports keep theirs.
       // The tickets of a line this run files for come before both: their open parts are why it runs.
-      const gapped = gapLines(db, ticket), left = new Set(gapped.flatMap(g => g.left)), served = new Set(gapped.map(g => g.line));
+      const self = run ? db.run(run) : null, gapped = gapLines(db, ticket, undefined, undefined, self?.started), left = new Set(gapped.flatMap(g => g.left)), served = new Set(gapped.map(g => g.line));
       const turnOf = t => (left.has(t.id) ? 0 : [t.line].flat().some(n => served.has(n)) ? 1 : 2);
       const newest = [...over].sort((a, b) => turnOf(a) - turnOf(b) || (b.updated ?? 0) - (a.updated ?? 0));
       for (const t of newest) {
@@ -326,11 +328,11 @@ export function builtins(adapters, rules = {}) {
       // The owner's answers on this outcome and the tickets under it: a line one of them waives or drops is ended "waived" or
       // "dropped" with that answer, never asked again.
       const answers = ownerAnswers(db, ticket.id).slice(-40);
-      // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
-      const judge = finishedLines(db, ticket);
-      // The proof lines this run files for and never judges. A run that only they start carries an empty `judge`: a line review too.
-      const gaps = gapped.map(({ line, why, reason, finished }) => ({ line, why, reason, finished }));
-      const lineOnly = judge.length > 0 || (gaps.length > 0 && gapsOnly(db, ticket));
+      // The proof lines this run files for and never judges. A run that only they start is a gaps look (`gapsOnly`): it judges no line.
+      const gaps = gapped.map(({ line, why, reason, finished, due, look, expected }) => ({ line, why, reason, finished, due, look, ...(expected && { expected: iso(expected) }) }));
+      const lineOnly = gaps.length > 0 && (gapsOnly(db, ticket) || self?.allowed === 'g'); // g: nothing but a look that is due let it start (src/restart-gate.mjs)
+      // A whole review judges the work: a line that left nothing open and is not red gets its own gaps look after it, so it is not marked as looked at here.
+      const shown = lineOnly ? gaps : gaps.filter(g => ['missing', 'red'].includes(g.why));
       // A child whose report says Gate FAIL with findings of the owner nobody asked: the apply step asks them (src/build-findings.mjs).
       const unaskedOf = t => { const f = t.kind === 'gate' ? [] : unaskedFindings(db, t.id); return f.length ? { unasked: f.map(x => x.title || x.key) } : {}; };
       // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
@@ -341,7 +343,7 @@ export function builtins(adapters, rules = {}) {
       // `created` is when the child was made (the stored creation time, never a later sync): a rule that counts days from a ticket reads it.
       return [...kids.map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, created: iso(t.created), line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...told.get(t.id), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(lineOnly ? { judge } : {}), ...(gaps.length ? { gaps } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(lineOnly ? { gapsOnly: true } : {}), ...(shown.length ? { gaps: shown } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
     }),
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -349,8 +351,8 @@ export function builtins(adapters, rules = {}) {
     'report.data': reads(({ db, ticket }) => reportData(db, ticket)),
     'report.save': data(ctx => saveAgentReport(ctx.db, ctx)),
     // The proof check of an outcome's due proofs (src/proof-read.mjs): the due proofs, whether one is left to read, then the count.
-    'proofs.due': ({ db, ticket }) => readDue(db, ticket, { ctx: readContext(adapters) }),
-    'proofs.any': data(({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0),
+    'proofs.due': ({ db, ticket }) => readDue(db, ticket, { ctx: readContext(adapters), repoInfo: rules.repoInfo }),
+    'proofs.any': data(({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0 || !!outputs.due?.waits),
     'proofs.count': data(({ db, run, ticket, outputs }) => countProofs(db, run, ticket, outputs, adapters, rules)),
     // The why step runs only when the count left a proof red; explain acts on its picks (src/proof-why.mjs).
     'proofs.red': data(({ outputs }) => (outputs.count?.red?.length ?? 0) > 0),
@@ -554,6 +556,11 @@ export function builtins(adapters, rules = {}) {
       }
       // A clean pull request whose head was not read, or that the engine has no way to merge, after the agent was told: no new send-back says more, so the run waits for GitHub's next message.
       if (s.on === 'green' && n !== null && ((sent || noRounds) && !s.p?.head || noRounds && !own.mergePr)) return holdOn({ pr: n, head: s.p?.head ?? null, next: looked + QUIET_MS });
+      // A pull request closed without merging, after the agent was told once at this commit and the branch has not moved: the agent could not open the next one (a GitHub 429 or a pull request limit), and another send-back says nothing new, so the run waits and looks again, for a bounded time.
+      if (s.on === 'closed' && db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'closed' && (x.body.head ?? null) === (s.p?.head ?? null))) {
+        const began = w?.began ?? looked;
+        if (looked - began < LONG_MS) return holdOn({ pr: n, head: s.p?.head ?? null, ...(!w && { began }), next: looked + QUIET_MS });
+      }
       throw back(s);
     })),
     // No runbook of the template waits for a deploy. The name stays so the runbook of an older board still loads: a merged pull request
@@ -567,22 +574,21 @@ export function builtins(adapters, rules = {}) {
   return { code, waits };
 }
 
-// The lines a line review judges (the `judge` list of the children step's lines item), or null for a whole review. The list is empty
-// when only proof lines with a gap started the run: it judges nothing and files for them (`gaps`).
+// Whether this run is a gaps look (`gapsOnly` on the children step's lines item): only proof lines with a gap started it, so it
+// judges no line and files for them (`gaps`). A run that is not one is the whole review.
 const linesItem = outputs => (Array.isArray(outputs.children) ? outputs.children : []).find(c => c?.kind === 'lines');
 const gapsOf = outputs => { const g = linesItem(outputs)?.gaps; return Array.isArray(g) ? g : []; };
-const lineReviewOf = outputs => {
-  const j = linesItem(outputs)?.judge;
-  return Array.isArray(j) && (j.length || gapsOf(outputs).length) ? new Set(j) : null;
-};
-// The gaps this review looked at, so one finish starts one look (src/router.mjs gapLines). A review that asked the owner, or that
+const gapLookOf = outputs => linesItem(outputs)?.gapsOnly === true && gapsOf(outputs).length > 0;
+// The gaps this review looked at, so one finish starts one look (src/gap-lines.mjs gapLines). `gapNext` of the answer gives the minutes until
+// the run that should bring a line's number: the line is looked at again GAP_WAIT after it. An entry for any other line is left out. A review that asked the owner, or that
 // filed nothing because the tree changed while it ran or the outcome is not fully filed, looks again.
 function lookedAtGaps(db, run, outcome, outputs, done) {
-  const gaps = gapsOf(outputs);
+  const gaps = gapsOf(outputs).filter(g => g.due); // a line shown beside them keeps its own looks
   if (!gaps.length || done?.verdict === 'ask' || db.entries(outcome, 'note').some(e => [`stale:${run}`, `unfiled:${run}`].includes(e.key))) return;
-  const lines = db.lines(outcome);
+  const lines = db.lines(outcome), nexts = Object.values(outputs).find(v => v?.verdict)?.gapNext ?? [];
+  const again = line => { const n = nexts.find(x => x.line === line); return n ? { again: db.now() + n.next * 60_000 + GAP_WAIT, reason: String(n.why).trim() } : {}; };
   db.addEntry({ ticket: outcome, kind: 'note', key: `${GAPS}${run}`, body: { text: `Looked at the open work of line${gaps.length > 1 ? 's' : ''} ${gaps.map(g => g.line).join(', ')}, which the proof check reads.`,
-    looked: gaps.map(g => ({ name: lines.find(l => l.line === g.line)?.key ?? g.line, why: g.why, finished: g.finished })) } });
+    looked: gaps.map(g => ({ name: lines.find(l => l.line === g.line)?.key ?? g.line, why: g.why, block: true, finished: g.finished, ...again(g.line) })) } });
 }
 
 // The completion audit (template/index/review.md): the groups a whole review checks before it may say met on merged work.
@@ -643,11 +649,14 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const looks = new Map((Array.isArray(r.lines) ? r.lines : []).filter(l => proven.has(l?.line) && Number.isFinite(l.look) && l.look >= 0).map(l => [l.line, l.look]));
   if (!only && Array.isArray(r.lines)) r = { ...r, lines: r.lines.filter(l => !proven.has(l?.line)).map(withoutEmpty) };
   // Lines the completion audit adds (`newLines`), for a finding that fits none: only a whole review that wants more work.
-  const newLines = !only && !lineReviewOf(outputs) && r.verdict === 'more' && Array.isArray(r.newLines) ? r.newLines.filter(said) : [];
+  const newLines = !only && !gapLookOf(outputs) && r.verdict === 'more' && Array.isArray(r.newLines) ? r.newLines.filter(said) : [];
   if (newLines.length && Array.isArray(r.lines)) { const have = db.lines(ticket.id).length; r = { ...r, lines: r.lines.filter(l => !(l?.line > have)) }; }
+  // A review that says wait while every line it judged is met or not met (none waits, no proof line is open) has nothing to look at later:
+  // its not met lines are work to file, so the verdict reads more (live, 2026-12: a wait of this kind failed the step three times).
+  if (!only && r.verdict === 'wait' && Array.isArray(r.lines) && r.lines.some(l => l?.result === 'not met') && !r.lines.some(l => l?.result === 'wait') && !db.lines(ticket.id).some(l => l.proof && l.state !== 'met')) r = { ...r, verdict: 'more' };
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
   const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: withEngine(rules.filing?.machines) });
-  if (!only && Array.isArray(r.lines) && !lineReviewOf(outputs)) r = { ...r, lines: [...r.lines, ...[...proven].map(line => ({ line, ...(looks.has(line) ? { look: looks.get(line) } : {}) }))] };
+  if (!only && Array.isArray(r.lines) && !gapLookOf(outputs)) r = { ...r, lines: [...r.lines, ...[...proven].map(line => ({ line, ...(looks.has(line) ? { look: looks.get(line) } : {}) }))] };
   if (faults.length) throw reask(`the review's answer has the wrong shape: ${faults.join('; ')}`, `The engine refused the shape of your answer: ${faults.join('; ')}. Each line without a proof gives "result": met, wait or not met; a wait also gives "next" (minutes until the next look), "value" and "method"; a line not met with no ticket gives "waits". Send the whole RESULT line again.`);
   // A line waived or dropped on an answer that is not the owner's, or that does not exist, is refused (the line would close unchecked).
   const unowned = only ? [] : ownerAnswerFaults(db, ticket.id, r.lines ?? []);
@@ -676,31 +685,20 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A line at wait is not missing work: met with a line at wait is a wait.
   let judged = [];
   const now = db.now(), policy = rules.policy ?? DEFAULT_POLICY;
-  // A line review judges only the lines its children step named: an answer for another line is left out, and a named line left
-  // unjudged goes back once (the line would stay finished and unjudged, and start the same review again).
-  // A line with a proof is the proof check's, also when the run names it (it took its proof after the run began): its state stays
-  // the engine's and it is never missed. A line review left with no line of its own ends with no question, and the outcome waits
-  // for the proof check (one was refused "did not judge line 3" on every try, 2026-12-22).
-  const named = only ? null : lineReviewOf(outputs);
-  const part = named && new Set([...named].filter(n => !proven.has(n)));
+  // A gaps look judges no line: it files for the proof lines with a gap, and every line answer it gives is left out.
+  const look = !only && gapLookOf(outputs);
   // The proof lines with a gap: this run files for them and never judges them.
   const gaps = new Set(only ? [] : gapsOf(outputs).map(g => g.line));
-  if (named && !part.size && !gaps.size) {
-    db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: `Line review of line${named.size > 1 ? 's' : ''} ${[...named].join(', ')}: each has a proof, so the proof check reads ${named.size > 1 ? 'them' : 'it'}.` } });
-    return { verdict: 'proof', lines: [], keepOpen: true };
-  }
-  if (part) {
-    const missed = [...part].filter(n => !(r.lines ?? []).some(l => l?.line === n));
-    if (missed.length) throw reask(`the line review did not judge line${missed.length > 1 ? 's' : ''} ${missed.join(', ')}`, `This is a line review: judge only line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}, and give a result for each. Send the whole RESULT line again.`);
-    r = { ...r, lines: (r.lines ?? []).filter(l => part.has(l.line)) };
+  if (look) {
+    r = { ...r, lines: [] };
     // A ticket for another line of the outcome is kept: the review found work there, and sending it back only to drop it cost a
     // run each time (OSS-2261 was sent back 6 times in 12 hours, 2026-12-12). Only a line the outcome does not have goes back.
     const real = new Set(db.lines(ticket.id).map(l => l.line));
-    const off = (r.tickets ?? []).filter(t => ![t.line].flat().some(n => part.has(n) || real.has(n)));
-    if (off.length) throw reask('a ticket of the line review serves no line of the outcome', `Each ticket gives "line", the number of one of this outcome's Done-when lines: ${[...real].sort((x, y) => x - y).join(', ')}. Send the whole RESULT line again.`);
-    db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: [part.size && `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.`, gaps.size && `Files for line${gaps.size > 1 ? 's' : ''} ${[...gaps].join(', ')}, which the proof check reads.`].filter(Boolean).join(' ') } });
+    const off = (r.tickets ?? []).filter(t => ![t.line].flat().some(n => real.has(n)));
+    if (off.length) throw reask('a ticket of the gaps look serves no line of the outcome', `Each ticket gives "line", the number of one of this outcome's Done-when lines: ${[...real].sort((x, y) => x - y).join(', ')}. Send the whole RESULT line again.`);
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: `Files for line${gaps.size > 1 ? 's' : ''} ${[...gaps].join(', ')}, which the proof check reads.` } });
   }
-  if (gaps.size) r = gapAnswer(db, run, ticket.id, r, outputs, { redo, judges: part?.size > 0, repos: rules.repos });
+  if (gaps.size) r = gapAnswer(db, run, ticket.id, r, outputs, { redo, repos: rules.repos });
   // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
   // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and its line waits on the owner.
   const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);
@@ -712,7 +710,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
       // A line the review found needing proof with none gets the typed proof it gave ("addProof"), written on the engine's line by the
       // one proof writer (src/proof-write.mjs), never as text in the outcome: the next look measures it.
-      const adds = (r.lines ?? []).filter(l => l?.addProof !== undefined && db.lines(ticket.id).some(x => x.line === l.line && !x.proof)).map(l => ({ line: l.line, proof: l.addProof }));
+      const adds = (r.lines ?? []).filter(l => l?.addProof !== undefined && db.lines(ticket.id).some(x => x.line === l.line && !givenProof(x))).map(l => ({ line: l.line, proof: l.addProof }));
       writeProofs(db, ticket.id, adds, { machines: withEngine(rules.filing?.machines), repoInfo: rules.repoInfo });
       for (const l of r.lines ?? []) {
         // An After row: the line then sits under the lines it names on the card (src/after.mjs lineTree).
@@ -720,7 +718,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         const withAfter = parent && withAfterRow(db.ticket(ticket.id).body, parent.line, parent.text, readAfterRow(l.afterRow).after ?? []);
         if (withAfter) db.rebody(ticket.id, withAfter);
       }
-      if (part) judged = judged.filter(l => part.has(l.line));
+      if (look) judged = [];
       const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
     });
@@ -747,7 +745,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   // A wait whose last waiting line the engine found met (its proof readings meet the rule) is met.
   if (r.verdict === 'wait' && judged.length && judged.every(l => l.state === 'met')) r = { ...r, verdict: 'met' };
-  const whole = !only && !part;
+  const whole = !only && !look;
   // Lines read met on merged pull requests alone once closed an outcome whose live data was bad: merged work needs the audit. An
   // audit that a met verdict is refused for is not kept, so the next review never reads it as done.
   const missed = whole && r.verdict === 'met' && mergedUnder(db, ticket.id) ? unaudited(r.audit, db.lines(ticket.id)) : []; // at any depth: a child outcome may never have been audited
@@ -856,8 +854,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       if (!r.tickets.length) return { verdict: 'more', made: [], keepOpen: true };
     }
   }
-  // A line review never closes the outcome: its met lines are ticked above, and the whole review closes it.
-  if (r.verdict === 'met' && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
+  // A gaps look never closes the outcome: the whole review closes it.
+  if (r.verdict === 'met' && look) return { verdict: 'lines', lines: [], keepOpen: true };
   if (r.verdict === 'met') {
     if (missed.length) throw reask(`the review said met with no completion audit of: ${missed.join(', ')}`, `This outcome merged work, so met needs the completion audit: "audit":{"reviewers":["<who audited what>"],"checks":[{"group":"works|trusted|finished|lean|holds","lines":[1],"did":"<the command, record or live run>","result":"<what it showed>"}]}, at least one check for each of the five groups, with every done line in a \`works\` check that observed it live, made by helpers that wrote none of this work. Missing checks for: ${missed.join(', ')}. Run them, file what they find with verdict more, or send the whole RESULT line again with "audit".`);
     const { gates, released } = await closeOutcome(db, ticket, adapters.tracker?.name);
@@ -891,7 +889,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (unapplied.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's report offers no way to apply it`, `${askAgain(q.text ?? r.result, unapplied)} Send the whole RESULT line again.`);
     // A title that is too long or is no question goes back once; after that it is split at a sentence.
-    const long = [...titleFaults(q.text ?? r.result), ...readingFaults({ text: q.text ?? r.result, body: q.body })];
+    const long = [...titleFaults(q.text ?? r.result), ...askFaults({ text: q.text ?? r.result, body: q.body, commands: q.commands })];
     if (long.length && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
       throw reask(`the review's question was refused: ${long.join('; ')}`, `${ASK_TITLE(long).replace('"result"', '"question.text"').replace('"body"', '"question.body"')} Your question was: ${String(q.text ?? r.result).slice(0, 1500)}`);
     await raise(db, ticket.id, { need: { kind: 'ticket' }, ...split({ text: q.text ?? r.result, body: q.body }), choices: q.choices ?? [], multi: q.multi === true, class: q.class, suggestion: q.suggestion ?? null, evidence: q.evidence ?? null, commands: q.commands, change: q.change ?? null, ...(attachments.length ? { attachments } : {}), ...(page ? { page } : {}), ...(preview ? { preview } : {}) }, adapters, rules);
@@ -918,7 +916,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   if (!r.tickets?.length) {
     const unmet = judged.filter(l => l.state !== 'met' && l.state !== 'wait');
     if (!unmet.length && judged.some(l => l.state === 'wait')) return watchLook(db, run, ticket, judged, now, adapters, rules);
-    if (!unmet.length && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
+    if (!unmet.length && look) return { verdict: 'lines', lines: [], keepOpen: true };
     // Sent back once first: a line that waits on work outside this outcome (another outcome's ticket, a running proof) is a wait,
     // not "more" (8 outcomes asked the owner this in 48 hours, and each answer was Review again, 2026-12-12).
     if (!unmet.length && redo && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
@@ -943,8 +941,8 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const made = db.entries(ticket.id, 'made').some(e => e.key.startsWith(`made:${run}:`));
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
   if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' };
-  // The round cap: a line review counts per line, for the lines its new tickets serve; the whole review has its own count.
-  const served = part ? [...new Set(r.tickets.flatMap(t => [t.line].flat().filter(n => part.has(n) || gaps.has(n))))] : [null];
+  // The round cap: a gaps look counts per line, for the lines its new tickets serve; the whole review has its own count.
+  const served = look ? [...new Set(r.tickets.flatMap(t => [t.line].flat().filter(n => gaps.has(n))))] : [null];
   const worn = served.filter(n => reviewRounds(db, ticket.id, run, n) >= rounds);
   if (!made && worn.length) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
@@ -981,7 +979,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const repo = [t.line].flat().map(n => lastRepoOf(db, ticket.id, n, rules.repos)).find(Boolean);
     return repo ? { ...t, repo } : t;
   }) };
-  const kept = r.tickets.filter(t => !waitsOnPick(t));
+  let kept = r.tickets.filter(t => !waitsOnPick(t));
   // Every work ticket it files must have a repository the engine can name: an outcome over several repositories
   // has none to lend, and a ticket filed with none never starts and comes back to the owner as a question. So the review names it.
   if (rules.repos?.length) {
@@ -991,6 +989,15 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // repository question (src/unstick.mjs) asks once.
     const bare = kept.map((t, i) => [t, i + 1]).filter(([t]) => t.kind !== 'gate' && !t.auto && (t.job ?? adapters.tracker?.defaultJob ?? 'build') !== outcomeJob
       && !(rules.repos.includes(t.repo) || repoFrom({ body: t.body, line: t.line }, ticket, kids, rules.repos) || lent));
+    // Sent back once and still bare: the engine gives each the repository the outcome's own tickets used last (else the first it
+    // knows) rather than failing the step again with the same words; the repository question (src/unstick.mjs) stays open to the owner.
+    if (bare.length && db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`))) {
+      const fill = kids.filter(k => rules.repos.includes(k.repo)).at(-1)?.repo ?? rules.repos[0];
+      const gone = new Set(bare.map(([t]) => t));
+      r = { ...r, tickets: r.tickets.map(t => gone.has(t) ? { ...t, repo: fill } : t) };
+      kept = r.tickets.filter(t => !waitsOnPick(t));
+      bare.length = 0;
+    }
     if (bare.length) throw reask(`${bare.length} new ticket${bare.length > 1 ? 's name' : ' names'} no repository`,
       `This outcome has no repository of its own, so each ticket you file needs "repo". Ticket${bare.length > 1 ? 's' : ''} ${bare.map(([, n]) => n).join(', ')} ${bare.length > 1 ? 'have' : 'has'} none. Give each one "repo", one of: ${rules.repos.join(', ')}. Split a ticket that needs two.`);
   }
@@ -1180,9 +1187,9 @@ const lineTicket = (l, repo = null, said = '', done = []) => ({ title: `Make thi
 // that says more and names no ticket, or gives a ticket for such a line with a verdict that drops it, would leave the gap marked as
 // looked at with nothing filed, so it goes back once. On the second miss its ticket is filed, or the engine files the line's ticket as
 // for a line judged not met. A plain wait goes back once too: a second one says that nothing is to be filed.
-function gapAnswer(db, run, outcome, r, outputs, { redo, judges, repos }) {
+function gapAnswer(db, run, outcome, r, outputs, { redo, repos }) {
   const gaps = gapsOf(outputs), own = (r.tickets ?? []).filter(t => [t?.line].flat().some(n => gaps.some(g => g.line === n)));
-  const bare = r.verdict === 'more' && !r.tickets?.length, dropped = ['met', 'wait'].includes(r.verdict) && own.length > 0, idle = r.verdict === 'wait' && !own.length && !judges;
+  const bare = r.verdict === 'more' && !r.tickets?.length, dropped = ['met', 'wait'].includes(r.verdict) && own.length > 0, idle = r.verdict === 'wait' && !own.length;
   if (!bare && !dropped && !idle) return r;
   const s = gaps.length > 1 ? 's' : '', which = `line${s} ${gaps.map(g => g.line).join(', ')}`;
   if (redo && !db.entries(outcome, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
@@ -1190,8 +1197,9 @@ function gapAnswer(db, run, outcome, r, outputs, { redo, judges, repos }) {
   if (dropped) return { ...r, verdict: 'more', tickets: own };
   if (idle) return r;
   const lines = db.lines(outcome), kids = db.children(outcome);
-  const todo = untried(db, outcome, run, gaps.map(g => ({ ...lines.find(l => l.line === g.line), value: null, evidence: g.reason })));
-  return { ...r, tickets: todo.map(l => { const mine = kids.filter(k => k.stage === 'done' && k.kind !== 'gate' && [k.line].flat().includes(l.line)), open = mine.flatMap(k => { const m = missingOf(db, k.id); return [...m.missing.map(x => x.part), ...m.findings.map(f => f.title)]; });
+  // The engine's own ticket is only for a line this look is for that shows what is wrong: one that only waits for its number gets none.
+  const todo = untried(db, outcome, run, gaps.filter(g => g.due && ['missing', 'red'].includes(g.why)).map(g => ({ ...lines.find(l => l.line === g.line), value: null, evidence: g.reason })));
+  return { ...r, tickets: todo.map(l => { const mine = kids.filter(k => k.stage === 'done' && k.kind !== 'gate' && [k.line].flat().includes(l.line)), open = mine.flatMap(k => { const m = missingOf(db, k.id); return [...m.missing.filter(x => x.state !== 'live').map(x => x.part), ...m.findings.map(f => f.title)]; });
     return lineTicket(l, lastRepoOf(db, outcome, l.line, repos), [String(r.result ?? '').slice(0, 600), open.length && `Left open: ${open.join('; ').slice(0, 2000)}`].filter(Boolean).join(' '), mine.map(k => k.id)); }) };
 }
 
@@ -1209,7 +1217,7 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
       suggestion: WATCH_MORE, evidence: late.map(l => `line ${l.line} "${l.text}": now ${l.value ?? 'no value'}, measured by ${l.method ?? 'no method'}`), watch: n, class: 'owner' }, adapters, rules);
     return { verdict: 'ask', watch: n, keepOpen: true };
   }
-  if (!waiting.length) return { verdict: 'lines', keepOpen: true }; // a line review whose judged lines do not wait
+  if (!waiting.length) return { verdict: 'lines', keepOpen: true }; // a review whose judged lines do not wait
   // An Event line has no timed look (next null): it wakes on its event.
   const next = Math.min(...waiting.map(l => l.next ?? Infinity));
   const when = Number.isFinite(next) ? `at ${clock(next, { now: db.now() })}` : `when ${waiting.length > 1 ? 'their events come' : 'its event comes'}`;

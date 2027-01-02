@@ -1,0 +1,1 @@
+The test that a busy reader still answers a list page from the held copy now allows 1 second, not 100 ms, so a loaded runner no longer fails it; it still fails if the answer waits out the 4 seconds the readers are held.

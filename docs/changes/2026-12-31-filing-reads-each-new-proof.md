@@ -1,0 +1,1 @@
+The ticket door now reads each new proof of a session's plan once before it files, and refuses one that cannot be read, with the line, the reason and the fix. It also refuses a proof with a time window that is not watch only, and notes a list that names no rows. A review's plan, a build's plan and a stored proof are not judged by these rules.

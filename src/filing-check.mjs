@@ -4,9 +4,10 @@
 // carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
 import { shownOf } from './lanes.mjs';
 import { doneWhenDetail, CLOSED_STAGE } from './stage.mjs';
-import { crossingAdvice, ringOf } from './ring.mjs';
+import { crossingAdvice, ringThrough } from './ring.mjs';
 import { sourceText } from './proof-typed.mjs';
 import { clock } from './time.mjs';
+import { isOwnProof } from './line-proof.mjs';
 
 // The ticket the engine files itself for a Done-when line its review found not met (src/steps.mjs): it serves no line of the filing.
 export const ENGINE_LINE_TICKET = /^Make this true: /;
@@ -50,8 +51,9 @@ const sessionTickets = tickets => tickets.filter(c => c.intent !== 'cancelled' &
 // or the filing marks the proof watchOnly (no work of ours can make it true). lines: the outcome's lines [{ line, state?, proof? }].
 // The reason code of a watched line: a line reason, not an API error code (so it is no `code:` literal for the docs check).
 export const WATCHING = 'watching';
+// A line's own proof (src/line-proof.mjs) is no watch: it judges the work filed under the line, so the line still needs its tickets.
 export function watchedLine(l, lines) {
-  if (l.state === 'met' || !l.proof?.source) return false;
+  if (l.state === 'met' || !l.proof?.source || isOwnProof(l.proof)) return false;
   return l.proof.watchOnly === true || lines.every(o => o.line === l.line || o.state === 'met');
 }
 // What a watched line reads on the card and in the API: what it waits for, and its next look (src/proof-schedule.mjs nextCheckOf).
@@ -96,9 +98,10 @@ export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}
 //  - childrenOf(id): the tickets under an outcome, for a fold-in.
 //  - crossing(waiter, blocker): the outcome link to use in place of a link between tickets of two outcomes, or null (src/ring.mjs crossingOf).
 //  - home: the fix outcome (config filing.alarms.under), which never takes an outcome link: a fault with it at an end says so.
+//  - waits: the outcomes this one already waits for, so a ticket that names one is told to drop it and not to link again.
 //  - board: every ticket of the board ({ id, parent, blockers, stage }), for the waits of the outcome on work outside it.
 //  - rows: the outcome's stored lines ({ line, state, proof }), so a watched line (watchedLine) needs no session ticket.
-export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null, board = [], rows = [] } = {}) {
+export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null, board = [], rows = [], waits = new Set() } = {}) {
   const faults = [], notes = [];
   const fault = (ticket, rule, text, line) => faults.push({ ticket, rule, text, ...(line ? { line } : {}) });
   const off = new Set();
@@ -116,14 +119,18 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   const live = tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
   // A link between tickets of two outcomes is a fault: only the link, which goes on the two outcomes (named in the fault).
   // A wait that can never end is a fault: a link of the outcome or a ticket under it that closes a ring of outcomes on the board
-  // (src/ring.mjs ringOf), each ring named once. A wait on open work in a work stream that is off is a note: it ends only when that
+  // (src/ring.mjs ringThrough), each ring named once. A wait on open work in a work stream that is off is a note: it ends only when that
   // work stream is live again.
-  const byId = new Map([...board, outcome, ...tickets].map(t => [t.id, t])), every = [...byId.values()], rings = new Set(), offWaits = new Set();
+  const byId = new Map([...board, outcome, ...tickets].map(t => [t.id, t])), rings = new Set(), offWaits = new Set();
+  // The board as given when it already holds these tickets with the same links, so its kept index serves; else (a draft) one with them on it.
+  const onBoard = new Map(board.map(t => [t.id, t])), linksOf = t => JSON.stringify([t.parent ?? null, t.stage ?? null, t.blockers ?? []]);
+  const every = [outcome, ...tickets].every(t => onBoard.has(t.id) && linksOf(onBoard.get(t.id)) === linksOf(t)) ? board : Object.freeze([...byId.values()]);
   const topOf = id => { let x = byId.get(id); for (let n = 0; x?.parent && byId.has(x.parent) && n < 50; n++) x = byId.get(x.parent); return x; };
   for (const c of [outcome, ...live]) for (const b of c.blockers ?? []) {
     const link = crossing(c.id, b);
-    if (link) fault(c.id, 'crossing', `waits on ${b}, which sits under another outcome: ${crossingAdvice(link, fixHome)}`);
-    const ring = ringOf(every.map(x => (x.id === c.id ? { ...x, blockers: (x.blockers ?? []).filter(y => y !== b) } : x)), c.id, b);
+    if (link) fault(c.id, 'crossing', c !== outcome && waits.has(b) ? `waits on ${b}, which its outcome already waits for: the outcome's wait holds this ticket too, so remove ${b} from the ticket's blockers`
+      : `waits on ${b}, which sits under another outcome: ${crossingAdvice(link, fixHome)}`);
+    const ring = ringThrough(every, c.id, b);
     const key = ring && [...ring.outcomes].sort().join(' ');
     if (ring && !rings.has(key)) { rings.add(key); fault(c.id, 'ring', `waits on ${b}, and ${ringWords(ring.outcomes)}: none of them can ever start until one link is taken off`); }
     const w = byId.get(b), s = w && !CLOSED_STAGE.includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;

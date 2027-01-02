@@ -1,0 +1,1 @@
+A page of the ticket list that a reader thread is busy or building, or fails to answer, is now sent from the copy the front holds, and a newer copy is asked of the reader, so it no longer falls back to the engine or waits at 4 or more jobs.

@@ -1,0 +1,1 @@
+The filing door refuses a plan with a line that repeats an open line of an open fix outcome of the same round, and names that outcome and line; the twin refusal suggests a "part 2" title only when every line of the plan is new, and the prompt of a rerun audit lists the fix outcomes its round already holds, with their lines that have no ticket, so it files into them.

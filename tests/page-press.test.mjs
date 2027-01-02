@@ -200,3 +200,68 @@ test('presses read through the read-only store the check opens, which has no key
     assert.equal(pressReport(reader, 10).rows.length, 2);
   } finally { reader.close(); }
 });
+
+test('a press is confirmed within answerMs when the engine answers its own probe late, and a refused probe still gives its reason', async () => {
+  const { db } = world();
+  const { startPress } = await import('../src/page-press.mjs');
+  const t0 = performance.now();
+  const late = await startPress(db, { ticket: 'A', round: 1, port: 1, up: () => new Promise(() => {}), answerMs: 50 });
+  assert.equal(late.ok, true);
+  assert.ok(performance.now() - t0 < 500, 'the press was confirmed without waiting for the probe');
+  const refused = await startPress(db, { ticket: 'A', round: 1, port: 1, up: async () => ({ ok: false, status: 404 }), answerMs: 50 });
+  assert.deepEqual([refused.ok, refused.reason], [false, 'The page was removed, so it cannot open.']);
+});
+
+// --- the command reads the press records whatever shape the lanes of the config have ------------------------------------------------
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { nextPlace, stopFirst } from '../src/page-planted.mjs';
+
+test('questions check presses prints a number from the store even when the config holds a lane in another shape', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-press-c-'));
+  const db = open(join(dir, 'w.db'));
+  db.kvJson('press:000000001', { n: 1, started: 1, ended: 2, result: 'loaded', ms: 1 });
+  db.close();
+  writeFileSync(join(dir, 'c.json'), JSON.stringify({ db: 'w.db', lanes: [{ id: 'x', max: 2 }] }));
+  const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [bin, 'questions', 'check', 'presses', '--config', 'c.json'], { cwd: dir, encoding: 'utf8' });
+  assert.deepEqual([r.status, r.stderr, /^\d+\n$/.test(r.stdout)], [0, '', true]);
+});
+
+test('the planted press goes by turns on the Needs page, the graph and the answer sheet, and stops the server once a day', () => {
+  const { db } = world();
+  const t0 = 1_000_000_000_000, seen = [];
+  for (let i = 0; i < 6; i++) {
+    const place = nextPlace(db);
+    seen.push(place);
+    db.kvJson(`press:${String(i + 1).padStart(9, '0')}`, { n: i + 1, planted: true, place, started: t0 + i * 3_600_000, ended: t0 + i * 3_600_000 + 1, result: 'loaded', ms: 1, stoppedServer: i === 0 });
+  }
+  assert.deepEqual(seen, ['needs', 'graph', 'sheet', 'needs', 'graph', 'sheet']);
+  assert.equal(stopFirst(db, t0 + 5 * 3_600_000), false, 'one stopped-server press a day');
+  assert.equal(stopFirst(db, t0 + 25 * 3_600_000), true, 'and again the next day');
+});
+
+test('a press made after the engine stopped the page server counts as a stopped-server press even when the server is back by the probe', async () => {
+  const { db } = world();
+  const a = await startPress(db, { ticket: 'A', round: 1, place: 'needs', planted: true, stoppedFirst: true, port: 1, up: async () => ({ ok: true, status: 200 }), sleep: async () => {} });
+  assert.equal(a.ok, true);
+  assert.equal(pressesOf(db)[0].stoppedServer, true);
+  const seen = [], w = world().db;
+  await plantedPress(w, { drive: async () => {}, stopServer: async () => {}, pressStopped: async a => { seen.push(a.stoppedFirst); } });
+  assert.deepEqual(seen, [true]);
+});
+
+test('GET /api/presses gives the count, the missing cases and the rows of the live press records', async () => {
+  const { db } = world();
+  const { srv, port } = await serve(db);
+  try {
+    const none = await call(port, 'GET', '/api/presses');
+    assert.equal(none.status, 200);
+    assert.equal(none.body.count, 0);
+    assert.match(none.body.missing[0], /no press is recorded/);
+    await call(port, 'POST', '/api/questions/A/1/press', { place: 'needs' });
+    const one = await call(port, 'GET', '/api/presses');
+    assert.equal(one.body.rows.length, 1);
+    assert.deepEqual(one.body, JSON.parse(JSON.stringify(pressReport(db))));
+  } finally { srv.close(); }
+});

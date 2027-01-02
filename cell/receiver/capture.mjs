@@ -369,6 +369,16 @@ function animations() {
 // ---- One page.
 
 // Loads one screen in one state at one width, in a browser context of its own; `deep` adds focus, hover and motion.
+// The height the main scroll panel hides: of the panels that fill at least half the window each way, the one that hides most.
+function hiddenBelow(H) {
+	const W = innerWidth;
+	return Math.max(0, ...[...document.querySelectorAll('body, body *')].map(e => {
+		const gap = e.scrollHeight - e.clientHeight;
+		if (gap < 2 || e.clientWidth < W / 2 || e.clientHeight < H / 2) return 0;
+		return /auto|scroll/.test(getComputedStyle(e).overflowY) ? gap : 0;
+	}));
+}
+
 async function page(browser, origin, job, opened) {
 	const { id, state, width, deep } = job;
 	const { send, sessions } = browser;
@@ -425,9 +435,21 @@ async function page(browser, origin, job, opened) {
 		await run(still);
 		await run(tools);
 		const facts = await run(measure, width, LIST_MAX, TEXT_MAX);
+		// An app that scrolls in a panel, not in the page, reports one window of height: the window grows until the panel hides nothing.
+		const size = h => call('Emulation.setDeviceMetricsOverride', { width, height: h, deviceScaleFactor: 1, mobile: phone });
+		let tall = height;
+		for (let left = await run(hiddenBelow, height), i = 0; left > 0 && tall < CUT_HEIGHT && i < 4; i++) {
+			const next = Math.min(CUT_HEIGHT, tall + left);
+			await size(next);
+			await run(settle);
+			const now = await run(hiddenBelow, height);
+			if (now >= left) { await size(tall); await run(settle); break; } // a panel of a fixed height: a taller window shows no more
+			[tall, left] = [next, now];
+		}
 		const { cssContentSize } = await call('Page.getLayoutMetrics');
-		const full = Math.max(height, Math.ceil(cssContentSize.height));
+		const full = Math.max(tall, Math.ceil(cssContentSize.height));
 		const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height: Math.min(full, CUT_HEIGHT), scale: 1 } });
+		if (tall !== height) { await size(height); await run(settle); }
 		for (const [url, directive] of await run(() => window.__blocked)) seen.externalRequests.push(`blocked ${url.slice(0, 200) || directive}`);
 		listening = false;
 		// Events come in no fixed order: each list is sorted, and a repeat is counted.
@@ -537,6 +559,85 @@ function folderHash(dir) {
 	return h.digest('hex').slice(0, 12);
 }
 
+// The addresses a page or a style names: what its tags load, and url() and @import of its css. A link to another page (<a>) loads nothing.
+const NAMES = /\.(?:html?|css|svg)$/i;
+function namedIn(text) {
+	const out = [], said = m => m.slice(1).find(v => v !== undefined) ?? '';
+	for (const [tag] of text.matchAll(/<(?:link|script|img|source|image|use|input|iframe|embed|video|audio)\s[^>]*>/gi)) {
+		for (const m of tag.matchAll(/\s(?:src|href|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) out.push(said(m));
+		for (const m of tag.matchAll(/\ssrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) out.push(...said(m).split(',').map(v => v.trim().split(/\s/)[0]));
+	}
+	for (const m of text.matchAll(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s"']*))\s*\)/gi)) out.push(said(m));
+	for (const m of text.matchAll(/@import\s*(?:"([^"]*)"|'([^']*)')/gi)) out.push(said(m));
+	return out.map(v => v.replaceAll('&amp;', '&'));
+}
+
+// Everything that can change how a screen looks: its own folder, the shared one, its day's folder and the folders of the screens it names,
+// the loose files beside those folders, and each file elsewhere under `root` that a page or a style of those folders names, or one named
+// there. A link counts with what it leads to, as the server gives it. What is missing, leads out of `root` or lies in shots/ adds nothing.
+// Every name is relative to `root`, so another machine gets the same value.
+export function sourceOf(root, { id, from = [] }) {
+	const h = createHash('sha256'), done = new Set(), end = () => h.digest('hex').slice(0, 16);
+	let top;
+	try { top = fs.realpathSync(root); } catch { return end(); }
+	const shots = path.join(top, 'shots');
+	const real = rel => {
+		try { const at = fs.realpathSync(path.join(top, rel)); return inside(top, at) && at !== shots && !inside(shots, at) ? at : null; } catch { return null; }
+	};
+	const isFile = at => { try { return fs.statSync(at).isFile(); } catch { return false; } };
+	const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store'); } catch { return []; } };
+	// `up`: the folders above, so a link to one of them ends the walk.
+	const walk = (rel, up = []) => {
+		const at = real(rel);
+		if (!at || up.includes(at)) return [];
+		return isFile(at) ? [rel] : list(at).flatMap(n => walk(`${rel}/${n}`, [...up, at]));
+	};
+	const add = rel => {
+		if (done.has(rel)) return;
+		done.add(rel);
+		const bytes = fs.readFileSync(path.join(top, rel));
+		h.update(`${rel}\0${bytes.length}\0`).update(bytes);
+	};
+	const open = [...new Set([id, 'shared', `today/${id}`, ...sorted(from)])].flatMap(label => sorted(walk(label)));
+	open.forEach(add);
+	for (const name of sorted(list(top))) { const at = real(name); if (at && isFile(at)) add(name); }
+	// Each file is followed once from each folder it is named in: a loop of links ends.
+	const followed = new Set();
+	for (const rel of open) {
+		if (!NAMES.test(rel)) continue;
+		const key = `${real(rel)}\0${real(path.posix.dirname(rel))}`;
+		if (followed.has(key)) continue;
+		followed.add(key);
+		for (const name of namedIn(fs.readFileSync(path.join(top, rel), 'utf8'))) {
+			let to;
+			try {
+				const url = new URL(name, `http://root.invalid/${rel.split('/').map(encodeURIComponent).join('/')}`);
+				if (url.host !== 'root.invalid') continue;
+				to = decodeURIComponent(url.pathname).slice(1);
+			} catch { continue; /* no address */ }
+			const at = real(to);
+			if (at && isFile(at)) { add(to); open.push(to); }
+		}
+	}
+	return end();
+}
+
+// The newest folder of a screen's pictures, or the one called `want`. `current`: its facts name this source and no picture was edited
+// since it was written.
+export function shotsOf(root, { id, from = [] }, want = null) {
+	const shots = path.join(root, 'shots');
+	let names = [];
+	try { names = fs.readdirSync(shots).filter(n => n.startsWith(`${id}-`) && /^[0-9a-f]{12}$/.test(n.slice(id.length + 1))); } catch { /* no shots */ }
+	const mtime = n => { try { return fs.statSync(path.join(shots, n)).mtimeMs; } catch { return 0; } };
+	const name = want ?? names.sort((a, b) => mtime(b) - mtime(a) || (a < b ? 1 : -1))[0];
+	if (!name) return null;
+	const dir = path.resolve(shots, name);
+	let source = null, same = false;
+	try { source = JSON.parse(fs.readFileSync(path.join(dir, 'facts.json'), 'utf8')).source ?? null; } catch { /* no facts */ }
+	try { same = folderHash(dir) === name.slice(id.length + 1); } catch { /* not a folder of files */ }
+	return { dir, name, source, current: same && typeof source === 'string' && source === sourceOf(root, { id, from }) };
+}
+
 // The folder of a screen replaces its older ones.
 function save(shots, id, files) {
 	const side = path.join(shots, `.${id}.tmp`);
@@ -562,6 +663,7 @@ function specFault(spec) {
 	for (const s of screens) {
 		if (typeof s?.id !== 'string' || !ID_RE.test(s.id) || s.id === 'shots') return `a screen's id is not allowed: ${String(s?.id).slice(0, 80)}`;
 		if (!list(s.states, x => typeof x === 'string' && STATE_RE.test(x))) return `screen ${s.id}: states must be different short names`;
+		if (s.from !== undefined && !(Array.isArray(s.from) && s.from.every(x => typeof x === 'string' && ID_RE.test(x) && x !== 'shots'))) return `screen ${s.id}: from must list screen ids`;
 	}
 	if (new Set(screens.map(s => s.id)).size !== screens.length) return 'two screens have one id';
 	if (!list(widths, w => Number.isInteger(w) && w >= 200 && w <= 4000)) return 'widths must be different whole numbers from 200 to 4000';
@@ -581,19 +683,30 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 	} catch { return none(spec.screens, `no folder at ${spec.root}`); }
 	const shots = path.join(root, 'shots');
 	try { if (!fs.lstatSync(shots).isDirectory()) return none(spec.screens, `${spec.root}/shots is not a folder`); } catch { /* made below */ }
-	const bin = chrome || findChrome(env);
-	const noChrome = 'no Chrome found: set CHROME, or install Chrome for Testing or Chromium';
-	if (!bin) return none(spec.screens, noChrome);
-
-	const jobs = [], failed = [];
+	const jobs = [], failed = [], reuse = new Map(), sources = new Map();
 	for (const s of spec.screens) {
 		let there = false;
 		try { const real = fs.realpathSync(path.join(root, s.id, 'index.html')); there = inside(root, real) && fs.statSync(real).isFile(); } catch { /* no page */ }
+		// Read before the page loads: an edit while the pictures are taken makes them old.
+		if (there) sources.set(s.id, sourceOf(root, s));
+		// A screen whose source is unchanged keeps its pictures, when every asked one is there.
+		const old = there && shotsOf(root, s);
+		if (old?.current) {
+			try {
+				const names = s.states.flatMap(state => spec.widths.map(width => `${state}-${width}.png`));
+				if (names.every(n => fs.statSync(path.join(old.dir, n)).isFile())) {
+					const faults = JSON.parse(fs.readFileSync(path.join(old.dir, 'facts.json'), 'utf8')).faults;
+					if (Array.isArray(faults)) { reuse.set(s.id, { dir: path.posix.join(spec.root, 'shots', old.name), names, faults }); continue; }
+				}
+			} catch { /* a picture or the facts are gone: take it again */ }
+		}
 		for (const state of s.states) for (const width of spec.widths) {
 			if (there) jobs.push({ id: s.id, state, width, deep: width === spec.widths[0] });
 			else failed.push({ id: s.id, state, width, why: `no page at ${spec.root}/${s.id}/index.html` });
 		}
 	}
+	const bin = jobs.length && (chrome || findChrome(env));
+	if (jobs.length && !bin) return none(spec.screens, 'no Chrome found: set CHROME, or install Chrome for Testing or Chromium');
 
 	const results = new Map();
 	const key = j => `${j.id} ${j.state} ${j.width}`;
@@ -622,8 +735,15 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 	}
 
 	const screens = [];
+	let taken = 0, reused = 0;
 	for (const s of spec.screens) {
 		if (failed.some(f => f.id === s.id)) continue;
+		const kept = reuse.get(s.id);
+		if (kept) {
+			screens.push({ id: s.id, dir: kept.dir, pictures: kept.names.map(n => `${kept.dir}/${n}`), faults: kept.faults, reused: true });
+			reused += kept.names.length;
+			continue;
+		}
 		const files = [], states = {};
 		for (const state of s.states) {
 			const widths = {};
@@ -640,12 +760,13 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 		const measured = JSON.parse(JSON.stringify(states).replaceAll(origin, '').replaceAll(new URL(origin).host, 'local'));
 		// The faults are in the file too, so a reader of the folder alone has them.
 		const faults = faultsOf(measured);
-		const facts = JSON.stringify({ id: s.id, faults, states: measured }, null, 1);
+		const facts = JSON.stringify({ id: s.id, source: sources.get(s.id), faults, states: measured }, null, 1);
 		fs.mkdirSync(shots, { recursive: true });
 		const dir = path.posix.join(spec.root, 'shots', save(shots, s.id, [...files, ['facts.json', `${facts}\n`]]));
-		screens.push({ id: s.id, dir, pictures: files.map(([name]) => `${dir}/${name}`), faults });
+		screens.push({ id: s.id, dir, pictures: files.map(([name]) => `${dir}/${name}`), faults, reused: false });
+		taken += files.length;
 	}
-	return { ok: failed.length === 0, screens, failed };
+	return { ok: failed.length === 0, screens, failed, taken, reused };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
