@@ -13,6 +13,8 @@ import { plantedOf } from './chat-planted.mjs';
 import { pressSelectors, PLANTED_FLAG, APP_PLANT_FLAG, VERSION_ATTR } from './chat-markers.mjs';
 
 export const HOLD_MS = 5000;
+// How long the press waits for the app to draw a planted object: the app draws it only after its ticket read, which takes 40 seconds on a busy engine.
+export const DRAW_MS = 90_000;
 
 // The app the browser opens: chatPlant.url when set, else the engine's own page server (the same address the planted page press uses).
 // Without the default the hourly job was never queued, since no engine config named a url.
@@ -70,9 +72,18 @@ export function browserDrive({ url, chrome = chromePath(), selectors = {}, load 
         await page.setRequestInterception(true);
         page.on('request', r => { if (/\/api\/(questions\/[^/]+\/chat|chats\/[^/]+\/[^/]+)/.test(r.url()) && r.method() === 'GET') setTimeout(() => r.continue().catch(() => {}), ctx.holdMs); else r.continue().catch(() => {}); });
       }
-      await page.goto(plantedAddress(url, ctx.place), { waitUntil: 'networkidle0' });
-      if (ctx.fromClosed) await page.click(s.object(ctx.kind, ctx.closed)); // a closed object first, then the open one with no reload
-      await page.click(s.object(ctx.kind, ctx.open));
+      // The app keeps a live stream open, so the network never goes quiet: the page is loaded when its document is, and the wait for the object follows.
+      await page.goto(plantedAddress(url, ctx.place), { waitUntil: 'domcontentloaded', timeout: DRAW_MS });
+      // The Needs page draws one question at a time, so a question is opened by its address. The click comes after the app has drawn it:
+      // a click at once found nothing ("No element found for selector") and every press failed.
+      const show = async id => {
+        const sel = s.object(ctx.kind, id);
+        if (ctx.place === 'needs' && ctx.kind === 'question') await page.evaluate(h => { location.hash = h; }, `#/needs/${id}`);
+        await page.waitForSelector(sel, { timeout: DRAW_MS }).catch(() => { throw new Error(`the app drew no ${sel} within ${DRAW_MS / 1000} seconds`); });
+        await page.click(sel);
+      };
+      if (ctx.fromClosed) await show(ctx.closed); // a closed object first, then the open one with no reload
+      await show(ctx.open);
       const version = await page.$eval(s.version, el => el.getAttribute(VERSION_ATTR)).catch(() => undefined);
       ctx.start(version);
       await page.click(s.chat);
