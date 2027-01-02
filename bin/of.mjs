@@ -40,7 +40,7 @@ import { createApi } from '../src/api.mjs';
 import { npmCli } from '../adapters/npm.mjs';
 import { pressReport, startPress, endPress, closeLostPresses } from '../src/page-press.mjs';
 import { pressCounts, storedPresses } from '../src/check-presses.mjs';
-import { plantedPress as plantedPagePress, plantedTask } from '../src/page-planted.mjs';
+import { plantedPress as plantedPagePress, plantedTask, plantedStream } from '../src/page-planted.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
@@ -778,7 +778,7 @@ const commands = {
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
-      press: plantedTask(work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { const gone = new Promise(ok => f.child.once('exit', ok)); if (f.child.exitCode === null && f.child.signalCode === null) { f.child.kill(); await Promise.race([gone, sleep(3000)]); } } : null, pressStopped: async ({ place, ticket, round, stoppedFirst }) => {
+      press: plantedTask(work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { stream: plantedStream(b.cfg.lanes), drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { const gone = new Promise(ok => f.child.once('exit', ok)); if (f.child.exitCode === null && f.child.signalCode === null) { f.child.kill(); await Promise.race([gone, sleep(3000)]); } } : null, pressStopped: async ({ place, ticket, round, stoppedFirst }) => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome for Testing on this machine');
         const r = await startPress(b.db, { ticket, round, place, planted: true, stoppedFirst, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
         if (!r.ok) { endPress(b.db, r.press, { result: 'reason' }); return; }

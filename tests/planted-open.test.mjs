@@ -12,7 +12,9 @@ import { createApi } from '../src/api.mjs';
 import { settleUnneeded } from '../src/questions.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
-import { PLANTED_TICKET, ensurePlanted, plantedPress } from '../src/page-planted.mjs';
+import { PLANTED_TICKET, ensurePlanted, plantedPress, plantedStream } from '../src/page-planted.mjs';
+import { board } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 import { pressesOf } from '../src/page-press.mjs';
 
 const get = async (port, path) => (await fetch(`http://127.0.0.1:${port}${path}`, { headers: { authorization: 'Bearer t' } })).json();
@@ -73,4 +75,27 @@ test('the real app draws Open page on the planted card at needs, graph and sheet
     assert.deepEqual(ps.map(p => p.place).sort(), ['graph', 'needs', 'sheet']);
     for (const p of ps) assert.equal(p.result, 'loaded', JSON.stringify(p));
   } finally { front.close(); api.close(); }
+});
+
+// The live board scopes the graph and Needs to a work stream. A board with a second ticket in a stream places the planted ticket in a
+// stream too (the first one that is not the catch-all), so the app has a scope to draw its card in.
+test('the planted ticket sits in a work stream beside another ticket, as the live graph scopes it', () => {
+  const lanes = [{ id: 'main', catchAll: true, slots: 1 }, { id: 'of-system', slots: 1 }];
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'other-1', source: 'engine', title: 'Parent: a real outcome', job: 'build', labels: ['stream:of-system'] });
+  assert.equal(plantedStream(lanes), 'of-system');
+  ensurePlanted(db, { stream: plantedStream(lanes) });
+  const t = db.ticket(PLANTED_TICKET);
+  assert.deepEqual(t.labels, ['stream:of-system']);
+  const B = board(db, layoutOf(lanes));
+  assert.equal(B.place.get(PLANTED_TICKET).lane, 'of-system');
+  assert.equal(B.place.get('other-1').lane, 'of-system');
+  // A planted ticket written earlier with no stream is moved into it, and stays held with its one open question.
+  const old = open(':memory:');
+  ensurePlanted(old);
+  assert.equal(board(old, layoutOf(lanes)).place.get(PLANTED_TICKET).lane, 'main');
+  ensurePlanted(old, { stream: 'of-system' });
+  assert.equal(board(old, layoutOf(lanes)).place.get(PLANTED_TICKET).lane, 'of-system');
+  assert.equal(old.ticket(PLANTED_TICKET).intent, 'held');
+  assert.equal(old.openQuestion(PLANTED_TICKET)?.round, 1);
 });
