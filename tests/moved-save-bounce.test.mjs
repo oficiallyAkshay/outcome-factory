@@ -30,15 +30,13 @@ test('a run withdrawn by a move with no folder left writes a whole entry', async
   assert.equal(db.alarms().some(a => a.key === 'saved:R-1'), false);
 });
 
-test('a run withdrawn by a move whose save was not whole raises the saved alarm and stays to be swept again', async () => {
+test('a run withdrawn by a move whose save was not whole stays to be swept again and raises no alarm at its first failure', async () => {
   let n = 0;
   const { db, ctl } = rig(async () => (++n === 1 ? { head: null, files: [{ path: 'a.txt', where: 'failed' }], leftOut: [], kept: '/kept/x', commits: [], whole: false } : { head: null, files: [], leftOut: [], kept: null, commits: [], whole: true }));
   stopByMove(db);
   await ctl.tick(); await ctl.settle();
   assert.deepEqual(saves(db), [], 'no whole entry yet');
-  const alarm = db.alarms().find(a => a.key === 'saved:R-1');
-  assert.ok(alarm, 'the alarm is raised');
-  assert.match(alarm.text, /could not be saved whole/);
+  assert.equal(db.alarms().some(a => a.key === 'saved:R-1'), false, 'the alarm waits for a third failure');
 });
 
 const MAKE = { id: 'make', kind: 'agent', index: '/b.md' };
