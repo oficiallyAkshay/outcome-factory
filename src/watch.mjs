@@ -39,7 +39,7 @@ export const withoutEmpty = l => {
 // An "addProof" is a typed proof the one writer takes (src/proof-typed.mjs proofFaults; machines: the engine's filing.machines).
 // An "afterRow" (the keys of the lines it depends on) must name other lines of the outcome (`lines`: its stored lines) and close no ring;
 // one on a line that already has an After row is left out, never sent back.
-export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) {
+export function shapeFaults(r, count = Infinity, lines = [], { machines, proofWait = false } = {}) {
   const out = [];
   for (const [i, given] of (r.lines ?? []).entries()) {
     const l = withoutEmpty(given);
@@ -64,7 +64,7 @@ export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) 
   else for (const [i, g] of (r.gapNext ?? []).entries()) if (!(Number.isInteger(g?.line) && Number.isFinite(g.next) && g.next > 0 && typeof g.why === 'string' && g.why.trim()))
     out.push(`"gapNext" entry ${i + 1} is not {"line":<number>,"next":<minutes until the run that gives the number, above 0>,"why":"<what runs then>"}`);
   // A line with a proof waits for its proof check: a wait on it alone is a wait.
-  if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait') && !lines.some(l => l.proof && l.state !== 'met')) out.push('the verdict is wait, but no line has "result": "wait"');
+  if (r.verdict === 'wait' && !proofWait && !(r.lines ?? []).some(l => l?.result === 'wait') && !lines.some(l => l.proof && l.state !== 'met')) out.push('the verdict is wait, but no line has "result": "wait"');
   return out;
 }
 
