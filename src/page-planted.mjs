@@ -8,6 +8,7 @@ import { DAY } from './time.mjs';
 import { keepPage } from './pages.mjs';
 import { ask } from './questions.mjs';
 import { PLACES, PLACE_HINT, pressesOf } from './page-press.mjs';
+import { withStream, streamOf } from './lanes.mjs';
 
 // The schedule: one planted press each hour, the first 5 minutes after the engine starts; a press that runs longer than PRESS_LIMIT_MS is cut.
 export const PRESS_EVERY_HOURS = 1, PLANTED_FIRST_MS = 5 * 60_000, PRESS_LIMIT_MS = 90_000;
@@ -18,8 +19,8 @@ const HTML = '<!doctype html><title>Press test page</title><p>The page the engin
 
 // Writes the held planted ticket under the source the tracker check accepts. The source is the ticket's own, else the tracker the
 // database names; a refusal that names another tracker (a handle that does not know it) is answered once with the name it gives.
-function holdPlanted(db, cur) {
-  const write = source => db.upsertTicket({ id: PLANTED_TICKET, source, title: 'Open page press test (planted)', job: 'build', intent: 'held' });
+function holdPlanted(db, cur, stream = null) {
+  const write = source => db.upsertTicket({ id: PLANTED_TICKET, source, title: 'Open page press test (planted)', job: 'build', intent: 'held', ...(stream ? { labels: withStream(cur?.labels, stream) } : {}) });
   const first = cur?.source || db.tracker?.() || db.meta?.('tracker') || 'engine';
   try { return write(first); } catch (e) {
     const named = e?.code === 'not_in_tracker' ? /connected tracker \(([^)]+)\)/.exec(String(e.message))?.[1] : null;
@@ -29,10 +30,14 @@ function holdPlanted(db, cur) {
 }
 
 // The planted ticket and its one open question with a kept page; made once, found again after. Returns { ticket, round }.
-export function ensurePlanted(db, { now = Date.now } = {}) {
+// The work stream the live app draws the card in: the graph and Needs open scoped to a stream, and a ticket in none is drawn nowhere.
+// The first stream of the layout that is not the catch-all; null when the board has none (then the card is drawn unscoped).
+export const plantedStream = (lanes = []) => lanes.find(l => !l.catchAll)?.id ?? null;
+
+export function ensurePlanted(db, { now = Date.now, stream = null } = {}) {
   // Written again whenever it is not held: a tracker pull that closed or dropped the planted ticket is put back, held and of the connected tracker.
   const cur = db.ticket(PLANTED_TICKET);
-  if (!cur || cur.intent !== 'held') holdPlanted(db, cur);
+  if (!cur || cur.intent !== 'held' || (stream && streamOf(cur) !== stream)) holdPlanted(db, cur, stream);
   const open = db.openQuestion(PLANTED_TICKET);
   if (open?.body?.page?.id) return { ticket: PLANTED_TICKET, round: open.round };
   const dir = mkdtempSync(join(tmpdir(), 'of-press-'));
@@ -72,14 +77,14 @@ function recordFailed(db, { ticket, round, place, stopped, e, t }) {
 // Runs one planted press. `drive({ place, ticket, round })` clicks Open page on the planted card in a headless browser and waits for the
 // press to end; `stopServer` stops the page server before it. A press that cannot be driven, or that hangs past `limitMs`, is recorded as a
 // failed press, so it shows and the next hour runs again.
-export async function plantedPress(db, { drive, stopServer = null, pressStopped = null, now = Date.now, limitMs = PRESS_LIMIT_MS } = {}) {
+export async function plantedPress(db, { drive, stopServer = null, pressStopped = null, now = Date.now, limitMs = PRESS_LIMIT_MS, stream = null } = {}) {
   if (busy) return null; // one at a time
   busy = true;
   let place = nextPlace(db), stopped = false, ticket = PLANTED_TICKET, round = 0;
   try {
     const before = pressesOf(db).length;
     try {
-      try { ({ ticket, round } = ensurePlanted(db, { now })); } catch (e) { recordTestFault(db, { place, e, t: now() }); return { place, stopped: false, presses: 0, testFault: true }; }
+      try { ({ ticket, round } = ensurePlanted(db, { now, stream })); } catch (e) { recordTestFault(db, { place, e, t: now() }); return { place, stopped: false, presses: 0, testFault: true }; }
       stopped = !!stopServer && stopFirst(db, now());
       db.kv(PLACE_HINT, place);
       // The app and the page are served by one process, so a press from the app cannot reach the engine while it is stopped: the stopped
