@@ -101,7 +101,8 @@ const engineHold = (key, e) => /^\/api\/alive(\?|$)/.test(key) ? { hold: 3000, f
 // The settings read (GET /api/config) is a sum too: the reader answered it behind its other lists (2.7 s to 8 s live at 4 or more jobs, 2026-12-31). A save of the
 // settings drops the copy, and a copy asked for before that save is never kept.
 // A sum read the reader could not answer in time is sent from the last copy the front holds (up to this old, marked stale) before the engine is asked: the engine's busy thread took 1 to 5 s for each (live, 2027-01-01).
-const FALLBACK_ROUTES = /^\/api\/(stats|runs|cells|questions|meters|config|next|lanes)$/;
+// The reads the reader answers: each is reported with the process that answered it, fast or slow (the engine's fast ones too, for the alarm).
+const REPORTED_ROUTES = /^\/api\/(stats|runs|cells|questions|meters|config|next|lanes|tickets|tickets\/[^/]+)$/;
 const SUM_LAST_RESORT_MS = 10 * 60_000;
 const CONFIG_READ = /^\/api\/config(\?|$)/;
 // A read that fails (a 5xx answer) or that the window gives up before it is answered is a slow read: the front tells the engine of it as a window time row, with the
@@ -633,10 +634,10 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
               const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.notOwner ? 'not-owner' : t.never ? 'reader-never-up' : t.fell ? 'reader-fell-back' : t.noThread ? 'reader-no-thread' : t.unrouted ? 'not-routed' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
               if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why, ...split });
               slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
-            } else if (by === 'engine' && FALLBACK_ROUTES.test(p) && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms, ok: true, what: readName(p), by: 'engine' }); // a fast read the engine answered is told too: the engine counts each by route and raises an alarm (src/window-times.mjs)
+            } else if (['reader', 'kept', 'engine'].includes(by) && REPORTED_ROUTES.test(p) && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms, ok: true, what: readName(p), by }); // a fast read the engine answered is told too: the engine counts each by route and raises an alarm (src/window-times.mjs)
             return;
           }
-          if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }) });
+          if (lostReads.length < MAX_REPORT) { const t = req.readTrace; lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), by: ['reader', 'kept', 'engine'].includes(by) ? by : (t.fell || t.off || t.down || t.noThread || t.unrouted || t.never || t.notOwner) ? 'engine' : 'reader' }); } // a failed read names a process too: the one it was asked of
         });
       }
       if ((req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') && p.startsWith('/api/') && p !== '/api/window-times' && !req.savedAt) {
