@@ -14,3 +14,9 @@ test('a null list or object field is dropped too', () => {
   const got = parseResult('RESULT: {"status":"done","result":"ok","evidence":null,"faultTest":null}');
   assert.equal(got.status, 'done');
 });
+
+test('an empty needs list is no need, not a shape fault', () => {
+  const got = parseResult('RESULT: {"status":"blocked","result":"the push screen is away","needs":[]}');
+  assert.equal(got.status, 'blocked');
+  assert.equal('needs' in got, false);
+});

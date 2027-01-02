@@ -247,6 +247,8 @@ function readAt(lines, at, end, build = false) {
   // stopped by "$.faultTest: expected object, got null" after every resend.
   for (const [k, v] of Object.entries(kept)) if (v === null && k !== 'status' && !allowsNull(SCHEMAS.result.properties[k])) delete kept[k];
   // The same for text, list and number fields: a design audit gave "skill": null and was stopped by "$.skill: expected string, got null" after every resend.
+  // An empty list of needs is no need: a design audit gave "needs": [] (or "") and was stopped by "$.needs: fewer than 1 items" after every resend.
+  if (Array.isArray(kept.needs) ? !kept.needs.length : typeof kept.needs === 'string' && !kept.needs.trim()) delete kept.needs;
   // design.today given as one text (or with texts for entries) holds no saved screen: it is read as a list without them, so the design gate
   // names the missing saved page and picture in its own words. A design brief was stopped by "$.design.today: expected array, got string" after every resend.
   if (kept.design && typeof kept.design === 'object' && 'today' in kept.design && !Array.isArray(kept.design.today)) kept.design = { ...kept.design, today: kept.design.today && typeof kept.design.today === 'object' ? [kept.design.today] : [] };
