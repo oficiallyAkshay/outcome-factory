@@ -57,6 +57,8 @@ A pass is a completed run of the broken step, on any ticket, on a version that h
 
 With `--list`, one `repo:` line more for each repository that has a record names its newest record's age, its `bad` count and whether the read was complete, so the part that keeps the count above 0 shows on the engine.
 
+For each listed repository with no record, an `audit:` line names the open audit ticket that should make one, its stage and the open tickets that hold it, or says there is no open audit.
+
 | Part | Adds |
 | --- | --- |
 | Bad reports | The `bad` count of the newest record of each repository. |
