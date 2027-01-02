@@ -95,6 +95,7 @@ let answered = 0;
 every(1000, () => { const id = asked[answered++]; return id ? call('POST /api/tickets/:id/answer', 'POST', `/api/tickets/${id}/answer`, json({ round: 1, text: 'Go on.' })) : null; }, 450);
 every(1000, () => call('PUT /api/streams/:id/layout/:kind/:item', 'PUT', '/api/streams/m/layout/notes/n1', json({ w: 200 + (saves % 40), h: 80, text: 'a note' })), 550);
 every(2000, () => call('POST /api/lanes/:id', 'POST', '/api/lanes/m', json({ mode: flip++ % 2 ? 'live' : 'off' })), 1300);
+every(2000, () => call('POST /api/config', 'POST', '/api/config', json({ paused: false })), 1900);
 every(2000, () => call('PUT /api/tickets/:id/line', 'PUT', `/api/tickets/${cards[0]}/line`, json({ line: 1 + (saves % 2) })), 800);
 
 setTimeout(() => { console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0); }, Number(windowMs) + 1000);

@@ -4684,6 +4684,17 @@
         }
       }
     },
+    "/api/config-saved": {
+      "post": {
+        "summary": "The front process tells the engine that a reader thread confirmed a settings save (POST /api/config) or a lane save; the engine takes the pause from the config file now and sends its events. Owner only.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "Told.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/streams/{id}/layout-saved": {
       "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The work stream (lane) id." }],
       "post": {

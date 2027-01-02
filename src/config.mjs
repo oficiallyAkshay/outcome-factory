@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, existsSync, writeFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { threadId } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { assertValid, SCHEMAS } from './schema.mjs';
 import { layoutOf, checkLanes, withLanes, byLabel, nameFaults, KEYS, MODES } from './lanes.mjs';
@@ -233,7 +234,7 @@ export function editConfig(file, change, { backup } = {}) {
   const next = out ?? raw;
   try { assertValid('config', takeLists(next)); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
   if (backup) writeFileSync(backup, old);
-  const tmp = `${path}.tmp`;
+  const tmp = `${path}.${process.pid}.${threadId}.${randomBytes(3).toString('hex')}.tmp`; // one for each writer: two threads saving the same field never share a file
   writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
   renameSync(tmp, path);
   return next;
