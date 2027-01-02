@@ -19,7 +19,7 @@ permissions:
   checks: read # the gate result of a commit (scripts/release-scope.mjs)
 env:
   RELEASE_SHA: ${{ github.sha }}
-  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/release-scope.mjs scripts/release-tags.mjs scripts/app-tag.mjs scripts/release-switch.mjs scripts/leak-scan.mjs docs/design/illustrations/** cell/VERSION .shipsheet/settings.json .github/workflows/release.yml' # a merge that changes none of these is not released
+  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/release-scope.mjs scripts/release-tags.mjs scripts/app-tag.mjs scripts/release-switch.mjs scripts/leak-scan.mjs scripts/release-clean.mjs docs/design/illustrations/** cell/VERSION .shipsheet/settings.json .github/workflows/release.yml' # a merge that changes none of these is not released
 jobs:
   release:
     concurrency: { group: release, cancel-in-progress: false } # one release at a time; a waiting run that a newer push replaces is held by that newer commit
@@ -74,6 +74,7 @@ jobs:
           npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           node scripts/release-switch.mjs pack "$GITHUB_REPOSITORY" # the package holds the feed and every picture
+          node scripts/release-clean.mjs bin src adapters cell template seed schemas notes && node scripts/release-clean.mjs --check bin src adapters cell template seed schemas notes # the package holds no home path, private host, private word or image metadata
           npm pack
           shopt -s nullglob; mkdir -p mac
           gh release download app --pattern 'OutcomeFactory.*' --dir mac 2>/dev/null || true
