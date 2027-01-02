@@ -178,3 +178,17 @@ test('a posthog repo that names another repository than the ticket repository is
   assert.match(res.back.text, /repo/);
   assert.equal(recordsAll(db).length, 0);
 });
+
+test('a PostHog audit that gives no posthog object goes back once; a second result with none keeps the no-read record', async () => {
+  const repoInfo = { 'outcome-factory-engine': { github: ENGINE } };
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'AUD-m', source: 's', job: 'audit', intent: 'open', title: titleOf('outcome-factory-engine'), repo: 'outcome-factory-engine' });
+  const c = refuse => ({ step: { kind: 'agent' }, out: { status: 'done' }, runbook: { id: 'audit' }, db, ticket: { id: 'AUD-m' }, adapters: {}, rules: { repoInfo }, outputs: {}, run: 'AUD-m#1', at: 1, refuse });
+  const first = await auditPosthog(c(() => true));
+  assert.match(first.back.text, /no "posthog" object/);
+  assert.equal(recordsAll(db).length, 0, 'nothing is kept while the audit is sent back');
+  const second = await auditPosthog(c(() => false));
+  assert.equal(typeof second.back.settle, 'function', 'a second result settles into the fallback');
+  second.back.settle();
+  assert.equal(recordsAll(db)[0].body.gap, NO_READ);
+});
