@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { engineHome } from './claim.mjs';
 import { send as sendEvent, ALLOWLIST } from './telemetry.mjs';
 import { codePlace, errorKind, originOf, ROOT, SOURCE, SYMBOL } from './code-place.mjs';
-import { recordWatched, openStep } from './fault-record.mjs';
+import { recordWatched, openStep, loopCode } from './fault-record.mjs';
 import { schedule, workingRuns } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { isTrackerLimit } from './error-kind.mjs';
@@ -65,7 +65,7 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
     if (!last) return [{}, { cause: kind === 'loop' ? listed(why, LOOP_WHY) ?? 'send-back' : kind, origin: 'none' }];
     const place = last.place?.file && SOURCE.test(last.place.file) ? { file: last.place.file, line: last.place.line, ...(SYMBOL.test(last.place.function ?? '') ? { function: last.place.function } : {}) } : {};
     const origin = place.file ? 'ours' : last.thrown === false ? 'none' : 'outside';
-    return [place, { cause: last.code, origin, error: { error_name: last.error_name, error_code: last.error_code } }];
+    return [place, { cause: kind === 'loop' ? loopCode(last.code, why) : last.code, origin, error: { error_name: last.error_name, error_code: last.error_code } }];
   };
   return {
     report,

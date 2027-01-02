@@ -184,6 +184,11 @@ export function recordFailedStep(db, { ticket, run, sid, e, found }) {
   return recordFault(db, { code, suffix, ticket, run, sid, e, retriesSpent });
 }
 
+// A loop whose last fault record is unknown takes the code of the repeat itself (its send-back, retry or redo word): a fault that
+// matches no code is a defect of the table, and a report never ends on unknown.
+const LOOP_WORDS = ['send-back', 'retry', 'redo'];
+export const loopCode = (code, why) => (code && code !== UNKNOWN ? code : LOOP_WORDS.includes(why) ? why : 'send-back');
+
 /** A loop, a stuck run or an idle engine that `watch` found: the event first, then one record for the run, step and try. */
 export function recordWatched(db, kind, { run, step, idleSince, why } = {}) {
   try {
@@ -192,7 +197,7 @@ export function recordWatched(db, kind, { run, step, idleSince, why } = {}) {
     const base = { code: kind, ticket: run?.ticket ?? NONE, run: run?.id, sid, source: kind, key: kind === 'idle' ? `fault:idle:${idleSince}` : `fault:${tag}`, extra: why ? { why } : undefined };
     if (kind === 'loop' && sid) {
       const last = db.keyed(`fault:${run.id}:${sid}:`).at(-1)?.body;
-      if (last) return recordFault(db, { ...base, code: last.code, suffix: last.suffix, from: { thrown: last.thrown, noPlace: last.noPlace }, error: last.error, place: last.place ?? {}, checks: last.checks, extra: why ? { why } : undefined });
+      if (last) return recordFault(db, { ...base, code: loopCode(last.code, why), suffix: last.suffix, from: { thrown: last.thrown, noPlace: last.noPlace }, error: last.error, place: last.place ?? {}, checks: last.checks, extra: why ? { why } : undefined });
       return recordFault(db, { ...base, from: { thrown: false, noPlace: 'send-back' } });
     }
     if (kind === 'idle') return recordFault(db, { ...base, run: undefined, sid: undefined });
