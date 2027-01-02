@@ -38,6 +38,7 @@ import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { createFan, fanFault } from './fan.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
+import { poolTokenEnv } from './pool-credit.mjs';
 import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
 import { validNeed, START_MS, UPDATE_LEAST_MS } from './config-repos.mjs';
 
@@ -516,7 +517,7 @@ export function createService({ config, token, checkouts, keys, command: baseCom
 					const main = (prompt, resume) => {
 						const leftMs = fan || went ? Math.max(60_000, minutes * 60_000 - (now() - began)) : minutes * 60_000;
 						return exec(command[0], [...command.slice(1), ...runArgs(fan || went ? { ...body, timeoutMin: Math.ceil(leftMs / 60_000) } : body, cwd, resume)], {
-							env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${prompt}${block ? `\n\n${block}` : ''}`, signal, killGraceMs,
+							env: { ...childEnv, ...poolTokenEnv(env) }, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${prompt}${block ? `\n\n${block}` : ''}`, signal, killGraceMs,
 							timeoutMs: leftMs + TIMEOUT_GRACE_MS,
 						});
 					};
