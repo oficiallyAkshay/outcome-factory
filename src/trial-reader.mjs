@@ -23,6 +23,8 @@ import { isLock } from './trial.mjs';
 import { alive } from './proc-start.mjs';
 
 export const REPLAY = 5000;
+export const HOLD_MAX_MS = 10 * 60_000; // the most a trial waits in all while the engine holds back new jobs
+export const TRIAL_MAX_MS = 3 * 60 * 60_000; // the most a trial process may run: then it is ended and the trial is tried again after its rest
 export const MAX_RSS = 1024 ** 3; // 1 GB
 // The memory of the replay grows with the board (the front process and the engine's lists of it are in the trial's process). A board whose file is over
 // 512 MB gets the room it holds over that, at most 3 GB in all: a replay of the live board peaked at 1.54 GB and was stopped at a flat 1 GB at each try, so the reader never switched on.
@@ -163,10 +165,11 @@ export async function compare(s, wait = 45_000) {
 
 // The replay on a copy of the board, with the trial's own memory watched. Gives { out, state }; throws when the copy cannot be made or served.
 export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], replay = Number(process.env.OF_READER_REPLAY) || REPLAY, kinds = KINDS, serve = serveCopy,
-  holdBack = () => false, holdPollMs = 1000, lockWaitMs = 500, lockTries = 5, maxRss = MAX_RSS, rss = () => process.memoryUsage().rss, free, wait, lowPriority = true, timePass = true, now = Date.now }) {
+  holdBack = () => false, holdPollMs = 1000, holdMaxMs = HOLD_MAX_MS, gc = globalThis.gc, lockWaitMs = 500, lockTries = 5, maxRss = MAX_RSS, rss = () => process.memoryUsage().rss, free, wait, lowPriority = true, timePass = true, now = Date.now }) {
   const state = { peak: 0, stopped: null, held: 0 };
   if (lowPriority) { try { setPriority(0, 19); } catch { /* the normal priority */ } if (process.platform === 'linux') try { spawnSync('ionice', ['-c', '3', '-p', String(process.pid)], { stdio: 'ignore' }); } catch { /* no ionice */ } }
-  const watch = setInterval(() => { const r = rss(); if (r > state.peak) state.peak = r; if (r > maxRss && !state.stopped) state.stopped = `the reader trial stopped: it holds ${r} bytes of memory, over the limit of ${maxRss}`; }, 100);
+  // Memory the process has not collected yet is no hold: over the limit it collects once, then counts what is left.
+  const watch = setInterval(() => { let r = rss(); if (r > maxRss && !state.stopped && gc) { try { gc(); } catch { /* counted as it is */ } r = rss(); } if (r > state.peak) state.peak = r; if (r > maxRss && !state.stopped) state.stopped = `the reader trial stopped: it holds ${r} bytes of memory, over the limit of ${maxRss}`; }, 100);
   let out;
   try {
     out = await withCopy(dbFile, async copy => {
@@ -180,7 +183,8 @@ export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: tr
         await compare(s, wait); // the first read of each list goes to the engine and is kept
         let withTrial = null;
         for (let i = 0; i < replay && !state.stopped; i++) {
-          while (holdBack() && !state.stopped) { state.held++; await sleep(holdPollMs); } // the engine holds back new jobs: so does the trial
+          // the engine holds back new jobs: so does the trial, but for HOLD_MAX_MS in all: a hold that never ended once kept one trial (and its lock) for good
+          while (state.held * holdPollMs < holdMaxMs && holdBack() && !state.stopped) { state.held++; await sleep(holdPollMs); }
           const [name, change] = kinds[i % kinds.length];
           // A lock is a held write, gone in moments: the step is tried again, and a lock that stays is no difference from a full read.
           let failed = null;
@@ -206,14 +210,16 @@ export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: tr
 
 // The replay in a process of its own: the memory it holds is its own, never the engine's (the engine holds the live board, its lists and
 // its jobs, which a trial on a copy of the same board must not be charged for). Its limit is MAX_RSS of that process.
-export function replayInChild({ dbFile, lanes, replay, maxRss = MAX_RSS, spawn = spawnChild }) {
+export function replayInChild({ dbFile, lanes, replay, maxRss = MAX_RSS, spawn = spawnChild, maxMs = TRIAL_MAX_MS }) {
   return new Promise((ok, no) => {
     const child = spawn({ dbFile, lanes, replay, maxRss });
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } no(Object.assign(new Error(`the reader trial stopped: its process ran over ${Math.round(maxMs / 60_000)} minutes and was ended`), { timedOut: true })); }, maxMs);
     let text = '', err = '';
     child.stdout.on('data', c => { text += c; });
     child.stderr.on('data', c => { err += c; });
-    child.on('error', no);
+    child.on('error', e => { clearTimeout(timer); no(e); });
     child.on('close', code => {
+      clearTimeout(timer);
       const line = text.trim().split('\n').at(-1) ?? '';
       try { ok(JSON.parse(line)); } catch { no(new Error(`the reader trial process ended with code ${code} and no answer${err ? `: ${err.trim().slice(-200)}` : ''}`)); }
     });
@@ -221,7 +227,7 @@ export function replayInChild({ dbFile, lanes, replay, maxRss = MAX_RSS, spawn =
   });
 }
 // Its main thread stands for the engine, so it gets the room for new objects that Node 22 gives, not the four times as much of Node 24.
-const spawnChild = () => spawnProc(process.execPath, ['--max-semi-space-size=16', fileURLToPath(new URL('./trial-reader-child.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
+const spawnChild = () => spawnProc(process.execPath, ['--max-semi-space-size=16', '--expose-gc', fileURLToPath(new URL('./trial-reader-child.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
 
 export async function runReaderTrial({ guard, dbFile, isolate = false, now = Date.now, switchOn = true, replayChild = replayInChild, ...o }) {
   o.maxRss ??= limitFor(dbFile);
@@ -230,6 +236,10 @@ export async function runReaderTrial({ guard, dbFile, isolate = false, now = Dat
   let out, state;
   try {
     ({ out, state } = isolate ? await replayChild({ dbFile, lanes: o.lanes, replay: o.replay, maxRss: o.maxRss }) : await replayReader({ dbFile, now, ...o }));
+  } catch (err) {
+    // A trial that ran too long was stopped, no verdict on the change: it rests the short stopped rest, never a day.
+    if (err?.timedOut) { const record = guard.record('reader', { checks: 0, mismatches: 0, stopped: err.message, runMs: now() - startedAt }); throw Object.assign(err, { record }); }
+    throw err;
   } finally { unlock(); }
   if (state.stopped) { // a stopped trial is no pass
     const record = guard.record('reader', { checks: 0, mismatches: out.mismatches, stopped: state.stopped, peakRssBytes: state.peak, runMs: now() - startedAt });
