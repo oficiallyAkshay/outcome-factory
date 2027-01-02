@@ -51,7 +51,11 @@ export const asksOwner = t => ASKS.some(re => re.test(unquoted(`${t?.title ?? ''
 // Is the ticket's result a look a person looks at and picks or approves, with or without a pull request? Its text asks the owner
 // (src/roles.mjs asksOwner) and names a thing seen. Pure.
 const SEEN = /\b(?:mock-?ups?|designs?|looks?|screens?|pages?|layouts?|logos?|palettes?|pictures?|wireframes?|windows?)\b/i;
-export const asksLook = t => asksOwner(t) && SEEN.test(`${t?.title ?? ''}\n${t?.body ?? ''}`);
+// A thing the text says is absent ("no screen", "has no look, no page", "without a window") is not a thing seen: an engine-only ticket that
+// says so is not look work, and a design brief has nothing to draw for it (live: its design brief could never finish).
+const WORD = '(?:mock-?ups?|designs?|looks?|screens?|pages?|layouts?|logos?|palettes?|pictures?|wireframes?|windows?)';
+const NEGATED = new RegExp(`\\b(?:no|without)\\s+${WORD}\\b(?:[,\\s]+(?:(?:or|and|nor)\\s+)?(?:no\\s+)?${WORD}\\b)*`, 'gi');
+export const asksLook = t => asksOwner(t) && SEEN.test(`${t?.title ?? ''}\n${t?.body ?? ''}`.replace(NEGATED, ' '));
 
 // Does an audit's own text rule that the owner gets no pick ("The owner gets no pick for this audit (ruled 2026-12-22): fix every
 // finding", "Owner review: no")? Such an audit is not for his look, whatever its role record or its parent says: a round filed with
