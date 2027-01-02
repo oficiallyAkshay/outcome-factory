@@ -59,3 +59,15 @@ test('the browser is given the release folder to open', async () => {
   assert.match(urls[0], /^http:\/\/rel:9\/4\?/);
   assert.equal(closed, true);
 });
+
+test('the pick needs no config: a pinned page is pressed as served, and pageRepo false turns the pick off', async () => {
+  const asked = [], kernel = { get: async url => { asked.push(url); return { body: { status: 'behind' } }; } };
+  const root = mkdtempSync(join(tmpdir(), 'of-pick-'));
+  mkdirSync(join(root, 'current'));
+  writeFileSync(join(root, 'current', 'page.json'), JSON.stringify({ commit: 'abc', branch: 'main' }));
+  const { pagePick } = await import('../src/page-source.mjs');
+  const r = await pagePick({ web: join(root, 'current') }, kernel)();
+  assert.equal(r.page.commit, 'abc');
+  assert.equal(r.behind, false);
+  assert.equal(await pagePick({ web: join(root, 'current'), chatPlant: { pageRepo: false } }, kernel)(), null);
+});
