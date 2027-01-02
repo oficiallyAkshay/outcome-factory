@@ -54,6 +54,15 @@ test('a loop of send-backs names the send-back word and origin none, with no pla
   assert.deepEqual([p.kind, p.cause, p.origin, p.file], ['loop', 'send-back', 'none', undefined]);
 });
 
+test('a loop whose step record says unknown never sends unknown', async () => {
+  const { faults, events } = launch();
+  await faults.watch(loopedBoard({ code: 'unknown', thrown: false }, 'retry'), {});
+  const [p] = events();
+  assert.equal(p.kind, 'loop');
+  assert.notEqual(p.cause, 'unknown');
+  assert.equal(p.cause, 'retry');
+});
+
 test('idle and slow send origin none and no place', async () => {
   const { faults, events } = launch();
   await faults.slow(10 ** 9);
