@@ -388,3 +388,23 @@ test('a planted press from the closed object to the open one is not ended as the
   const r = chatOpens(db, t);
   assert.equal(r.last, null, r.why.join('\n')); assert.ok(r.count > 0, r.why.join('\n'));
 });
+
+// The closed note of the other object is still showing when the press reads the page; the field follows 300 ms later.
+test('a planted press whose stale closed note shows before the field is counted and does not reset the count', async () => {
+  const db = board(); let t = NOW - 30 * 900_000;
+  const pinned = async () => ({ page: { source: 'pinned', commit: 'abc', branch: 'main' }, dir: null, behind: false });
+  let fieldCalls = 0;
+  const page = {
+    setRequestInterception() {}, on() {}, screenshot() {}, goto: async () => {}, evaluate: async () => {}, click: async () => {}, $: async () => null,
+    waitForSelector: async (sel, o) => {
+      if (sel === '[data-chat-closed]') { if (o?.hidden) return; return; }
+      if (sel === '[data-chat-field]') { fieldCalls++; if (fieldCalls % 2) await new Promise(() => {}); t += 300; }
+    },
+    $eval: async () => 'v1', type: async () => {},
+  };
+  const load = async () => ({ default: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } });
+  const drive = browserDrive({ url: 'http://x:1', chrome: '/bin/chrome', load });
+  for (let i = 0; i < 24; i++) { await plantedPress(db, ctx => drive(ctx), () => t, pinned); t += 900_000; }
+  const r = chatOpens(db, t);
+  assert.equal(r.last, null, r.why.join('\n')); assert.ok(r.count > 0, r.why.join('\n'));
+});
