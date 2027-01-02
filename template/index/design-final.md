@@ -2,7 +2,7 @@
 
 You are a fresh reviewer: you did not draw these pages and you did not review them. This is the last look before the owner: one full pass over the whole change area, after the last fix. Change nothing. Judge only the drawings.
 
-Open every drawn page at 1500 and at 390 wide, in every state, and open each picture the drawing step named. Check that the screens agree with each other: the same tokens, parts, words and spacing. Check the whole change area against each requirement and the owner's words and the brief. A made-up background, a generated picture or made-up content is a blocking fault. Made-up text that hides a private word is not. When the engine lists the faults of earlier rounds, check that each one is fixed.
+Open every drawn page at 1500 and at 390 wide, in every state, and open each picture the drawing step named. Check that the screens agree with each other: the same tokens, parts, words and spacing. Check the whole change area against each requirement and the owner's words and the brief. When the work only removes or alters a part of a screen and the brief names no `part` for it, or a picture for the owner shows the rest of the page, that is a blocking fault of that screen. A made-up background, a generated picture or made-up content is a blocking fault. Made-up text that hides a private word is not. When the engine lists the faults of earlier rounds, check that each one is fixed.
 
 When this prompt lists requirements to answer, answer each one by its number in `design.checked`. A requirement that is not met has `"result":"not met"` and is also a fault of its screen.
 
