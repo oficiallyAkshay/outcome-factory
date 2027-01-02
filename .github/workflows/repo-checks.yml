@@ -43,7 +43,7 @@ jobs:
       # The public rules only, no private word list: the action takes none.
       - name: spillproof
         if: ${{ !cancelled() }}
-        uses: oficiallyAkshay/spillproof@7bc6ab6ed5963606ab9dffdb4a73054ad7dbf124 # v0.3.23
+        uses: oficiallyAkshay/spillproof@494c9d2bfd915c5a67cee768e3fcedad5b945a9a # v0.3.24
       # A security hole counts only when this pull request adds it: the head is scanned, then the base (in .osv-base), and the two
       # reports are compared (scripts/osv-new.mjs). The scans themselves may exit 1 for a hole; the step below judges the reports.
       - name: Scan the head for osv-scanner
