@@ -11,7 +11,7 @@ import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { settleUnneeded } from '../src/questions.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
-import { driveBrowser } from '../src/page-planted-drive.mjs';
+import { driveBrowser, PLACE_PATHS, placeUrl } from '../src/page-planted-drive.mjs';
 import { PLANTED_TICKET, ensurePlanted, plantedPress, plantedStream } from '../src/page-planted.mjs';
 import { board } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
@@ -98,4 +98,15 @@ test('the planted ticket sits in a work stream beside another ticket, as the liv
   assert.equal(board(old, layoutOf(lanes)).place.get(PLANTED_TICKET).lane, 'of-system');
   assert.equal(old.ticket(PLANTED_TICKET).intent, 'held');
   assert.equal(old.openQuestion(PLANTED_TICKET)?.round, 1);
+});
+
+// The app opens an address with no stream in another stream (the first open outcome's), so the press names the planted stream.
+test('the planted press addresses name the planted ticket\'s own stream, not the first outcome\'s', () => {
+  const lanes = [{ id: 'main', catchAll: true, slots: 1 }, { id: 'north-lane', slots: 1 }, { id: 'of-system', slots: 1 }];
+  const stream = plantedStream(lanes);
+  assert.equal(stream, 'north-lane');
+  assert.equal(placeUrl(PLACE_PATHS.graph, { ticket: PLANTED_TICKET, stream }), '/#/graph/@north-lane/~/press-test');
+  assert.equal(placeUrl(PLACE_PATHS.needs, { ticket: PLANTED_TICKET, stream }), '/#/needs/@north-lane');
+  assert.equal(placeUrl(PLACE_PATHS.sheet, { ticket: PLANTED_TICKET, stream }), '/#/ticket/press-test');
+  assert.equal(placeUrl(PLACE_PATHS.graph, { ticket: PLANTED_TICKET }), '/#/graph/~/press-test');
 });
