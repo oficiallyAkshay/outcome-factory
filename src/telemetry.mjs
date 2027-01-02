@@ -8,6 +8,9 @@ import { engineHome } from './claim.mjs';
 export const ALLOWLIST = JSON.parse(readFileSync(new URL('./telemetry-allowlist.json', import.meta.url), 'utf8'));
 const { version: PKG_VERSION } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
+/** The cause of an engine_fault that names none of its own, one row for each kind on the allowlist (a test fails a kind with no row). */
+export const FAULT_CAUSE = { crash: 'crash', uncaught: 'uncaught', loop: 'loop', stuck: 'stuck', idle: 'idle', slow: 'slow', connect: 'connect' };
+
 export const DEFAULT_HOST = 'https://us.i.posthog.com';
 export const consentFile = (home = engineHome()) => join(home, 'consent.json');
 
