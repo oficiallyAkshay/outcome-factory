@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { engineHome } from './claim.mjs';
-import { send as sendEvent, ALLOWLIST } from './telemetry.mjs';
+import { send as sendEvent, ALLOWLIST, FAULT_CAUSE } from './telemetry.mjs';
 import { codePlace, errorKind, originOf, ROOT, SOURCE, SYMBOL } from './code-place.mjs';
 import { recordWatched, openStep } from './fault-record.mjs';
 import { schedule, workingRuns } from './router.mjs';
@@ -37,7 +37,8 @@ export function faultProps(kind, place = {}, { connector, appVersion, step, erro
   const org = listed(origin, ORIGINS) ?? (place.file ? 'ours' : 'none');
   if (org === 'ours' && place.file) Object.assign(out, { file: place.file, line: place.line, place: `${place.file}:${kind}` }, place.function ? { function: place.function } : {});
   out.origin = org === 'ours' && !place.file ? 'unplaced' : org;
-  if (listed(cause, CAUSES)) out.cause = cause;
+  // A cause the fault names is sent; with none, or the word unknown, the kind's own row of the table is.
+  out.cause = listed(cause, CAUSES) && cause !== 'unknown' ? cause : FAULT_CAUSE[kind];
   if (kind === 'connect') out.connector = connectorOf(connector);
   if (kind === 'stuck' && step) Object.assign(out, STEP_KINDS.includes(step.kind) ? { step_kind: step.kind } : {}, step.kind === 'code' && SYMBOL.test(step.run ?? '') && step.run.length <= 80 ? { step: step.run } : {},
     Number.isFinite(step.idleMinutes) ? { idle_minutes: Math.max(0, Math.floor(step.idleMinutes)) } : {});
