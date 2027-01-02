@@ -328,7 +328,7 @@ test('a planted press on a pinned page whose field shows in 300 ms is counted th
   const asked = [];
   const page = {
     setRequestInterception() {}, on() {}, screenshot() {}, goto: async () => {}, evaluate: async () => {}, click: async () => {},
-    waitForSelector: async (sel, o) => { asked.push([sel, o?.visible]); if (sel === '[data-chat-closed]') await new Promise(() => {}); if (sel === '[data-chat-field]') t += 300; },
+    waitForSelector: async (sel, o) => { asked.push([sel, o?.visible || o?.hidden]); if (sel === '[data-chat-closed]' && !o?.hidden) await new Promise(() => {}); if (sel === '[data-chat-field]') t += 300; },
     $eval: async () => 'v1', type: async () => { t += 5000; },
   };
   const load = async () => ({ default: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } });
@@ -366,4 +366,25 @@ test('--why prints the reset rule by name for the newest planted press that was 
   const r = chatOpens(db, NOW);
   assert.ok(r.why[0].startsWith('newest press that did not count: a press with no working field: press '), r.why[0]);
   assert.ok(r.why.some(l => l.startsWith('last reset: a press with no working field: press ')));
+});
+
+// A press that comes from the closed planted object to the open one with no reload: the closed note is still in the page when the open object is drawn.
+test('a planted press from the closed object to the open one is not ended as the closed note on an open question', async () => {
+  const db = board(); let t = NOW - 30 * 900_000, stale = false;
+  const pinned = async () => ({ page: { source: 'pinned', commit: 'abc', branch: 'main' }, dir: null, behind: false });
+  const page = {
+    setRequestInterception() {}, on() {}, screenshot() {}, goto: async () => {}, evaluate: async () => {}, $: async () => null,
+    click: async sel => { if (/closed/.test(sel)) stale = true; },
+    waitForSelector: async (sel, o) => {
+      if (sel === '[data-chat-closed]' && o?.hidden) { stale = false; return; }
+      if (sel === '[data-chat-closed]') { if (!stale) await new Promise(() => {}); return; }
+      if (sel === '[data-chat-field]') { await new Promise(r => setTimeout(r, 5)); t += 300; }
+    },
+    $eval: async () => 'v1', type: async () => {},
+  };
+  const load = async () => ({ default: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } });
+  const drive = browserDrive({ url: 'http://x:1', chrome: '/bin/chrome', load });
+  for (let i = 0; i < 24; i++) { stale = false; await plantedPress(db, ctx => drive(ctx), () => t, pinned); t += 900_000; }
+  const r = chatOpens(db, t);
+  assert.equal(r.last, null, r.why.join('\n')); assert.ok(r.count > 0, r.why.join('\n'));
 });

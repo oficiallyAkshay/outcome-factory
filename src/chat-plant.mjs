@@ -92,13 +92,17 @@ export function browserDrive({ url, chrome = chromePath(), selectors = {}, load 
       };
       if (ctx.fromClosed) await show(ctx.closed); // a closed object first, then the open one with no reload
       await show(ctx.open);
+      // The closed object's note stays in the page until the app redraws: a press that read it would end as "the closed note on an open question"
+      // and reset the count. The press waits for the note to go before it presses the chat.
+      if (ctx.fromClosed) await page.waitForSelector(s.note, { hidden: true, timeout: 10_000 }).catch(() => {});
       const version = await page.$eval(s.version, el => el.getAttribute(VERSION_ATTR)).catch(() => undefined);
       ctx.start(version);
       await page.click(s.chat);
       // Only a shown element counts: a field or note that sits hidden in the page is no working chat. The time of the press is when the field
       // showed, not when the text was typed and Send was read: typing on a busy machine is no part of the field opening.
-      const hit = await Promise.race([page.waitForSelector(s.field, { visible: true, timeout: 10_000 }).then(() => 'field'), page.waitForSelector(s.note, { visible: true, timeout: 10_000 }).then(() => 'note')]).catch(() => 'none');
+      let hit = await Promise.race([page.waitForSelector(s.field, { visible: true, timeout: 10_000 }).then(() => 'field'), page.waitForSelector(s.note, { visible: true, timeout: 10_000 }).then(() => 'note')]).catch(() => 'none');
       const shownAt = ctx.now?.();
+      if (hit === 'note' && await page.$(s.field).then(f => !!f, () => false)) hit = 'field'; // both showing: the field is the working chat
       if (hit === 'note') return ctx.end('closed', undefined, undefined, shownAt);
       if (hit !== 'field') return ctx.end('failed', 'no field within 10 seconds', await keep());
       await page.type(s.field, 'planted press');
