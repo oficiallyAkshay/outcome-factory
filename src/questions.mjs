@@ -602,7 +602,9 @@ function endedFor(db, t, q, need, view) {
     if (q.body?.status && t.intent === 'held') return null; // a status question asks about the hold itself (src/controller.mjs)
     return MOVED[t.intent] && !(SHOWN[t.intent] && ownEnd(db, id, t.intent, q)) ? `the ticket was ${MOVED[t.intent]} in the tracker` : overAsk(db, t, q);
   }
-  if (t.intent !== 'open') return `the ticket was ${MOVED[t.intent] ?? 'closed'} in the tracker`;
+  // A question that parks its own ticket (the planted test question) is asked by a held ticket: the hold is what it is about.
+  const selfParked = need.kind === 'parked' && need.tickets.includes(id);
+  if (t.intent !== 'open' && !selfParked) return `the ticket was ${MOVED[t.intent] ?? 'closed'} in the tracker`;
   switch (need.kind) {
     case 'step': {
       const passed = db.runsOf(id).some(r => db.runSteps(r.id).some(s => s.id === need.step && s.at > q.at && (['done', 'redo'].includes(s.state) || (s.state === 'failed' && s.output?.dropped))));

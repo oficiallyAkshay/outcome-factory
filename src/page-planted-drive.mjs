@@ -9,7 +9,7 @@ import { launchChrome, chromePort, pageLink } from './cdp-link.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
 
 // Where each place is in the app (the app's own addresses), overridable in the config as `pagePress.places`.
-export const PLACE_PATHS = { needs: '/#/needs', graph: '/#/graph', sheet: '/#/ticket/{ticket}' };
+export const PLACE_PATHS = { needs: '/#/needs', graph: '/#/graph/~/{ticket}', sheet: '/#/ticket/{ticket}' };
 
 export async function driveBrowser({ place, ticket, ended = null }, { appUrl, token, places = PLACE_PATHS, timeoutMs = 30_000, endMs = 20_000, chrome = chromePath() } = {}) {
   if (!chrome) throw new Error('no Chrome for Testing on this machine');
