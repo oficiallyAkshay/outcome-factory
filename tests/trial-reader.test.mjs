@@ -3,13 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { trialGuard, READERS } from '../src/trial.mjs';
-import { runReaderTrial, readerTrialAtStart, lockTrial, checkDisk, REPLAY, MAX_RSS } from '../src/trial-reader.mjs';
+import { runReaderTrial, readerTrialAtStart, lockTrial, checkDisk, REPLAY, MAX_RSS, limitFor, GROWTH_FROM, MAX_RSS_CAP } from '../src/trial-reader.mjs';
 import { cleanTrialCopies } from '../src/trial-changes.mjs';
 import { createSampler, judge } from '../src/front-sample.mjs';
 import { createFront } from '../src/front.mjs';
@@ -211,5 +211,18 @@ test('a passed record with the reader off switches it on at start; a difference 
     g.override('reader', 'off');
     assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: none }), 'old');
     assert.equal(g.entry('reader').on, false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the memory limit of the replay grows with the board file, from 1 GB to at most 3 GB', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-limit-')), f = join(dir, 'w.db');
+  try {
+    writeFileSync(f, 'x');
+    assert.equal(limitFor(f), MAX_RSS, 'a small board keeps the 1 GB limit');
+    truncateSync(f, GROWTH_FROM + 600 * 1024 ** 2);
+    assert.equal(limitFor(f), MAX_RSS + 600 * 1024 ** 2, 'a board over 512 MB adds what it holds over that');
+    truncateSync(f, 8 * 1024 ** 3);
+    assert.equal(limitFor(f), MAX_RSS_CAP, 'the limit stops at 3 GB');
+    assert.equal(limitFor(join(dir, 'none.db')), MAX_RSS, 'a missing file gives the base limit');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

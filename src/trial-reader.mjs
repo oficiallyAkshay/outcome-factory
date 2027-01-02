@@ -24,6 +24,12 @@ import { alive } from './proc-start.mjs';
 
 export const REPLAY = 5000;
 export const MAX_RSS = 1024 ** 3; // 1 GB
+// The memory of the replay grows with the board (the front process and the engine's lists of it are in the trial's process). A board whose file is over
+// 512 MB gets the room it holds over that, at most 3 GB in all: a replay of the live board peaked at 1.54 GB and was stopped at a flat 1 GB at each try, so the reader never switched on.
+export const GROWTH_FROM = 512 * 1024 ** 2, MAX_RSS_CAP = 3 * 1024 ** 3;
+export function limitFor(dbFile) {
+  try { return Math.min(MAX_RSS_CAP, MAX_RSS + Math.max(0, statSync(resolve(dbFile)).size - GROWTH_FROM)); } catch { return MAX_RSS; }
+}
 export const ROUTES = ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats', '/api/throughput', '/api/cells', '/api/meters', '/api/next', '/api/config', '/api/tickets/TRIAL-A1'];
 const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });
 
@@ -218,6 +224,7 @@ export function replayInChild({ dbFile, lanes, replay, maxRss = MAX_RSS, spawn =
 const spawnChild = () => spawnProc(process.execPath, ['--max-semi-space-size=16', fileURLToPath(new URL('./trial-reader-child.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
 
 export async function runReaderTrial({ guard, dbFile, isolate = false, now = Date.now, switchOn = true, replayChild = replayInChild, ...o }) {
+  o.maxRss ??= limitFor(dbFile);
   const unlock = lockTrial(dbFile);
   const startedAt = now();
   let out, state;
