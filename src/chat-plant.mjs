@@ -5,15 +5,13 @@
 // The planted objects are not tickets or proofs: no list reads them, and the chat routes answer for them without a model (src/chat-planted.mjs).
 // A press that fails keeps a picture of the page. This file holds the turns and the records; the browser work is `drive`, which is handed in
 // so a test never starts one.
-import { mkdirSync, readFileSync, existsSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
-import { extname } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
 import { pressStart, pressEnd } from './chat-presses.mjs';
 import { plantedOf } from './chat-planted.mjs';
-import { servedPage, pageReleases, pressedPage } from './page-source.mjs';
+import { pagePick, serveRelease } from './page-source.mjs';
+export { pagePick };
 import { pressSelectors, PLANTED_FLAG, APP_PLANT_FLAG, VERSION_ATTR } from './chat-markers.mjs';
 
 export const HOLD_MS = 5000;
@@ -52,26 +50,6 @@ export async function plantedPress(db, drive, now = () => db.now(), pick = null)
   if (!id) start();
   end('failed');
   return { id, kind, place: where, held, fromClosed };
-}
-
-// The page pick of the job: the served page, or the newest release that holds main of the app repository (`chatPlant.pageRepo`, owner/name;
-// unset, nothing is set aside and the served page is pressed). Whether a commit holds main is asked of GitHub: the commit is ahead of main or is main.
-export const holdsMainOf = (repo, run = execFile) => commit => new Promise(ok => run('gh', ['api', `repos/${repo}/compare/main...${commit}`, '--jq', '.status'], { timeout: 30_000 }, (e, out) => ok(!e && ['ahead', 'identical'].includes(String(out).trim()))));
-export const pagePick = (cfg, { holdsMain = holdsMainOf(cfg?.chatPlant?.pageRepo) } = {}) => async () => (cfg?.chatPlant?.pageRepo ? pressedPage({ served: await servedPage(cfg.web), releases: await pageReleases(cfg.web), holdsMain }) : null);
-
-// A release is opened from a small server of its folder; what is not a file of it (the engine's routes) is sent on to the engine's address.
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
-export function serveRelease(dir, engine) {
-  return new Promise(ok => {
-    const server = createServer(async (req, res) => {
-      const path = decodeURIComponent((req.url || '/').split('?')[0]), file = join(dir, path === '/' ? 'index.html' : path);
-      if (!file.startsWith(dir) || !existsSync(file) || path.startsWith('/api/')) {
-        try { const r = await fetch(engine + req.url, { method: req.method, headers: { accept: req.headers.accept ?? '*/*' } }); res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'text/plain' }); return res.end(Buffer.from(await r.arrayBuffer())); } catch { res.writeHead(502); return res.end(); }
-      }
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }); res.end(readFileSync(file));
-    });
-    server.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }));
-  });
 }
 
 // The address the press opens: the place, with the planted flag that makes the app's lists hold the planted objects (no other page sets it).

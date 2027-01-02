@@ -4,6 +4,9 @@
 // checkout, or when the page is the app's dev link of one (page.json `dev`, the app repository's scripts/dev-page.sh).
 import { readFile, realpath, readdir } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { typeOfPage } from './pages.mjs';
 import { join } from 'node:path';
 
 const gitRead = (cwd, args) => new Promise(ok => execFile('git', args, { cwd, timeout: 5000 }, (e, out) => ok(e ? null : String(out).trim() || null)));
@@ -63,4 +66,23 @@ export async function pressedPage({ served, releases = [], holdsMain }) {
   if (!current) return { page: note(null), dir: null, behind: false };
   for (const r of releases) if (await holds(r.commit)) return { page: { source: 'pinned', commit: r.commit, branch: r.branch }, dir: r.dir, behind: true };
   return { page: note(current), dir: null, behind: true };
+}
+
+// The page pick of the job: the served page, or the newest release that holds main of the app repository (`chatPlant.pageRepo`, owner/name;
+// unset, nothing is set aside and the served page is pressed). Whether a commit holds main is asked of GitHub: the commit is ahead of main or is main.
+export const holdsMainOf = (repo, run = execFile) => commit => new Promise(ok => run('gh', ['api', `repos/${repo}/compare/main...${commit}`, '--jq', '.status'], { timeout: 30_000 }, (e, out) => ok(!e && ['ahead', 'identical'].includes(String(out).trim()))));
+export const pagePick = (cfg, { holdsMain = holdsMainOf(cfg?.chatPlant?.pageRepo) } = {}) => async () => (cfg?.chatPlant?.pageRepo ? pressedPage({ served: await servedPage(cfg.web), releases: await pageReleases(cfg.web), holdsMain }) : null);
+
+// A release is opened from a small server of its folder; what is not a file of it (the engine's routes) is sent on to the engine's own page address.
+export function serveRelease(dir, engine) {
+  return new Promise(ok => {
+    const server = createServer(async (req, res) => {
+      const path = decodeURIComponent((req.url || '/').split('?')[0]), file = join(dir, path === '/' ? 'index.html' : path);
+      if (!file.startsWith(dir) || !existsSync(file) || path.startsWith('/api/')) {
+        try { const r = await fetch(engine + req.url, { method: req.method, headers: { accept: req.headers.accept ?? '*/*' } }); res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'text/plain' }); return res.end(Buffer.from(await r.arrayBuffer())); } catch { res.writeHead(502); return res.end(); }
+      }
+      res.writeHead(200, { 'content-type': typeOfPage(file) }); res.end(readFileSync(file));
+    });
+    server.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }));
+  });
 }
