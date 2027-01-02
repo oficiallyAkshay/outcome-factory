@@ -249,7 +249,26 @@ export function underPath(file, entry) {
   return got.length >= want.length && want.every((w, i) => w === '*' ? got[i] !== '' : w === got[i]);
 }
 
+// A setting that lists the same folder for several projects (`projects/a/inbox`, `projects/b/inbox`) means every project's: a
+// project added later has no entry yet, and its timed job's first push stopped builds as stray (live, 2027-01-02). Entries that differ
+// only in one folder name, two or more of them, add the entry with a star there.
+export function widenPaths(entries) {
+  const list = (entries ?? []).map(e => String(e).replace(/\/$/, '')), out = new Set(list);
+  const groups = new Map();
+  for (const e of list) {
+    const seg = e.split('/');
+    if (seg.length < 3 || seg.includes('*')) continue;
+    for (let i = 1; i < seg.length - 1; i++) {
+      const key = `${i}|${seg.map((x, j) => j === i ? '*' : x).join('/')}`;
+      (groups.get(key) ?? groups.set(key, new Set()).get(key)).add(seg[i]);
+    }
+  }
+  for (const [key, names] of groups) if (names.size >= 2) out.add(key.slice(key.indexOf('|') + 1));
+  return [...out];
+}
+
 export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, settleMs = 5000, readToken, limiter, keepDir, ...more } = {}) {
+  directPaths = directPaths?.length ? widenPaths(directPaths) : directPaths;
   // more.kernel: the engine's kernel. None: one is made here from run, the lenders and keepDir (the folder of the kept answers).
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
   // A write that goes round write() is refused, and its error names the limiter. With no limiter (a tool with no database) a write is marked only.
