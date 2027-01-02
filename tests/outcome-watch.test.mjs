@@ -141,7 +141,7 @@ test('a wait with no next look, value or method, or with no line at wait, is a w
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, body: BODY(['a']) }); // old data: a line with no proof
   const apply = review => code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review } });
   await assert.rejects(apply({ verdict: 'wait', lines: [{ line: 1, result: 'wait' }] }), e => /no "next"/.test(e.reask) && /no "value"/.test(e.reask) && /no "method"/.test(e.reask));
-  await assert.rejects(apply({ verdict: 'wait', lines: [{ line: 1, result: 'met' }] }), e => /no line has "result": "wait"/.test(e.reask));
+  await assert.rejects(apply({ verdict: 'wait', lines: [] }), e => /no line has "result": "wait"/.test(e.reask));
   await assert.rejects(apply({ verdict: 'wait', lines: [{ line: 1, result: 'wait', next: 5, value: 'v', method: 'm', wakeOn: ['x'] }] }), e => /wakeOn/.test(e.reask));
   assert.equal(db.lines('G')[0].state, 'open', 'a refused shape writes no line');
 });
