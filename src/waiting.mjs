@@ -15,7 +15,8 @@
 //   - A row must link to something real: a ticket of the facts, a file of the outcome's repository that is there, or a GitHub address.
 //   - A clock time is worked out here from the schedule the file declares (nextRun), never taken from the model; an estimate the model
 //     gives for a job with no fixed clock is kept only when it is still ahead, and is shown as approximate.
-//   - A ticket that itself waits for the outcome is never named: it would show a loop that nothing can end.
+//   - A ticket that itself waits for the outcome is never named: it would show a loop that nothing can end. Every check looks again, so a
+//     ticket the kept answer named goes once it comes to wait for the outcome.
 import { existsSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { sourceText } from './proof-typed.mjs';
@@ -164,7 +165,7 @@ export function keepWaits(db, id, { repoInfo = {} } = {}) {
   const now = db.now(), held = behind(db, o), model = db.kvJson(MODEL + id)?.lines ?? {}, look = nextReview(db, o), all = db.lines(id), lines = {};
   for (const l of f.lines) {
     const mine = held ? { rows: [] } : model[l.key] ?? { rows: [] }, [code, next] = codeRows(db, f, l, all.find(x => x.line === l.line), { held, look, now });
-    const rows = [...code, ...mine.rows.filter(r => !(r.ticket && (closed(db.ticket(r.ticket)) || code.some(c => c.ticket === r.ticket)))), ...next];
+    const rows = [...code, ...mine.rows.filter(r => !(r.ticket && (closed(db.ticket(r.ticket)) || needs(db, r.ticket).has(id) || code.some(c => c.ticket === r.ticket)))), ...next];
     lines[l.key] = { blocked: !!mine.blocked && rows.length > 0, rows };
   }
   if (JSON.stringify(db.kvJson(ANS + id)?.lines) !== JSON.stringify(lines)) db.kvJson(ANS + id, { at: now, lines });
