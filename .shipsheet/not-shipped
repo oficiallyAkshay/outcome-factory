@@ -14,5 +14,6 @@ docs/brand/**
 .github/CONTRIBUTING.md
 .github/pull_request_template.md
 .github/workflows/gate.yml
+.github/workflows/repo-checks.yml
 AGENTS.md
 README.md
