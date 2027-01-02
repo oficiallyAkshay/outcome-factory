@@ -338,8 +338,11 @@ async function startFront({ db, token, web, port, api = {}, keepSocket = false, 
     }).catch(e => { try { child.kill(); } catch {} throw e; });
     // A reading of the live sample is kept one by one. A bad one raises one alarm and stops the kept ticket list only;
     // the front process and the change stay on.
+    // What the front process last said of its memory and of a fault it survived: the engine names them when it dies (src/front-watch.mjs deathCause).
+    const last = { memory: null, fault: null };
+    child.on('message', m => { if (m?.memory) last.memory = { ...m.memory, at: Date.now() }; else if (m?.fault) last.fault = m.fault; });
     child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, clear, log: m => console.error(m), judged: () => guard.active('changes'), stateDir: dirname(resolve(db)) }, m.reading); });
-    return { child, socket, port: bound };
+    return { child, socket, port: bound, cause: () => ({ ...last, now: Date.now() }) };
   } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
 
@@ -599,7 +602,7 @@ const commands = {
         if (f) { pages.front = f; try { bound(f.port); } catch (e) { fatal(e); } }
         return f;
       },
-      alarm: a => b.db.alarm(a), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
+      alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k), log: m => console.error(m), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
     const bound = p => {
       keepOwnerToken({ token }); claim({ port: p, version: VERSION, token });
       keepLimiter(limiterFile(b.cfg.db), { url: `http://127.0.0.1:${p}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/write-turn.mjs)

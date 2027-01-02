@@ -6,12 +6,17 @@ import { trialGuard, trialFile } from './trial.mjs';
 
 // An engine that ends or restarts leaves the front answering for a short while: the reads of the window still get the held copies (the front marks them stale), never a refused
 // connection, and the front ends at once when an engine answers again on the socket (the next front waits for the port up to BIND_WAIT_MS).
-export const STAY_MS = 6000, BIND_WAIT_MS = 8500, PROBE_MS = 250;
+export const MEMORY_EVERY_MS = 5000, STAY_MS = 6000, BIND_WAIT_MS = 8500, PROBE_MS = 250;
 
 process.once('message', ({ socket, token, db, web, port, sampleMs, api }) => {
   // The reader answers only while the trial file says it is on: a difference turns it off there, and the next read goes to the engine.
   const guard = db ? trialGuard({ file: trialFile(db) }) : null;
   const front = createFront({ readerOn: () => { try { return !guard || guard.active('reader'); } catch { return true; } }, socket, token, db, web, sampleMs, api, onReading: r => { try { process.send(({ reading: r })); } catch {} }, log: m => console.error(`front: ${m instanceof Error ? m.message : m}`) });
+  // A stray fault in the front process is told to the engine and survived: a read proxy that ends for one rejected promise sends every read to the engine until it starts again.
+  const fault = e => { const m = String(e?.stack ?? e?.message ?? e).split('\n').slice(0, 3).join(' | '); console.error(`front: survived a fault: ${m}`); try { process.send({ fault: m }); } catch {} };
+  process.on('uncaughtException', fault); process.on('unhandledRejection', fault);
+  // Its memory goes to the engine every 5 seconds, so the engine can say how much the front process held when it died.
+  setInterval(() => { try { const u = process.memoryUsage(); process.send({ memory: { rss: u.rss, heapUsed: u.heapUsed, external: u.external } }); } catch {} }, MEMORY_EVERY_MS).unref();
   const end = () => { try { front.close(); } catch {} process.exit(0); };
   const started = Date.now();
   const bind = () => {
