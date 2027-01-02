@@ -125,7 +125,7 @@ export async function serveCopy(file, lanes) {
   db.raw.exec('PRAGMA mmap_size=0'); // the copy is read through the page cache: a mapped file would count its pages in the 1 GB the trial may hold
   seed(db);
   // a socket path must stay under 104 bytes on a Mac, so it sits in a short folder
-  const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial', machine: STILL_MACHINE });
+  const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial', machine: STILL_MACHINE, windowTimes: join(sockDir, 'window-times.jsonl'), log: () => {} });
   await new Promise(r => api.listen(sock, r));
   const front = createFront({ socket: sock, token: 'trial', db: file, everyMs: 20, minGapMs: 0, sampleMs: 0, slowGapMs: 0, log: () => {} });
   await new Promise(r => front.listen(0, '127.0.0.1', r));
@@ -218,10 +218,10 @@ export function replayInChild({ dbFile, lanes, replay, maxRss = MAX_RSS, spawn =
     child.stdout.on('data', c => { text += c; });
     child.stderr.on('data', c => { err += c; });
     child.on('error', e => { clearTimeout(timer); no(e); });
-    child.on('close', code => {
+    child.on('close', (code, signal) => {
       clearTimeout(timer);
       const line = text.trim().split('\n').at(-1) ?? '';
-      try { ok(JSON.parse(line)); } catch { no(new Error(`the reader trial process ended with code ${code} and no answer${err ? `: ${err.trim().slice(-200)}` : ''}`)); }
+      try { ok(JSON.parse(line)); } catch { no(new Error(`the reader trial process ended with code ${code}${signal ? ` (signal ${signal})` : ''} and no answer${err ? `: ${err.trim().slice(-200)}` : ''}`)); }
     });
     child.stdin.end(JSON.stringify({ dbFile, lanes, replay, maxRss }));
   });
