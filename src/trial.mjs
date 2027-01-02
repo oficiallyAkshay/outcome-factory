@@ -109,7 +109,13 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       // A trial a database lock failed found no difference: it neither switches a change off nor takes a passed record away (it once did, so the reader
       // went off at each update or start that met a held write). The lock is noted and the passed record stands.
       if (detail.lock && record.result !== 'passed' && peek(c).record?.result === 'passed') { edit(c, e => { e.lockedAt = record.at; }); return { ...peek(c).record, lock: true, kept: true }; }
-      edit(c, e => { e.record = JSON.parse(JSON.stringify(record)); if (record.result !== 'passed') e.on = false; });
+      edit(c, e => {
+        e.record = JSON.parse(JSON.stringify(record));
+        if (record.result !== 'passed') {
+          if (e.on) e.switchOffs = noted(e.switchOffs, { why: `trial failed: ${mismatches} difference(s) in ${checks} check(s)${detail.error ? `, ${String(detail.error).slice(0, 120)}` : ''}${detail.stopped ? `, stopped: ${String(detail.stopped).slice(0, 80)}` : ''}`, at: now() });
+          e.on = false;
+        }
+      });
       return record;
     },
     // On only with a valid passed record; never against an owner's off.
@@ -118,7 +124,7 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       if (peek(c).override === 'off') throw new Error(`${c} stays off: the owner turned it off`);
       edit(c, e => { e.on = true; });
     },
-    turnOff(c) { edit(c, e => { e.on = false; }); },
+    turnOff(c) { edit(c, e => { if (e.on) e.switchOffs = noted(e.switchOffs, { why: 'turned off by a call of turnOff', at: now() }); e.on = false; }); },
     // A difference from a full read: the change is off and stays off until a trial passes that is newer than the difference.
     differ(c, why = 'a difference from a full read') { let was = false; edit(c, e => { was = e.on; e.on = false; e.differedAt = now(); if (was) e.switchOffs = noted(e.switchOffs, { why: String(why).slice(0, 200), at: now() }); }); return was; },
     // A change a difference turned off waits for a newer passed trial; any other off change with a valid record and no override may go on.
@@ -134,7 +140,7 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     // The owner's override can turn a change off, never on.
     override(c, value) {
       if (value !== 'off' && value !== null) throw new Error('an owner override can only turn a change off');
-      edit(c, e => { e.override = value; if (value === 'off') e.on = false; });
+      edit(c, e => { e.override = value; if (value === 'off') { if (e.on) e.switchOffs = noted(e.switchOffs, { why: 'the owner turned it off', at: now() }); e.on = false; } });
     },
     // The way that runs now: the new way only when the change is on, the record is valid and no override is off.
     active(c) { const e = peek(c); return e.on && e.override !== 'off' && valid(c); },
@@ -166,6 +172,8 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       if (valid(c)) guard.turnOn(c);
       return guard.active(c) ? 'new' : 'old';
     },
+    // A trial a lock stopped while a difference stood: the passed record was kept and only `lockedAt` noted, so it waits for its short retry.
+    lockPending(c) { const e = peek(c); return !!e.record && (!!e.record.lock || e.lockedAt > e.record.at); },
     // A failed record rests a day before the next trial; one a database lock caused rests LOCK_REST_MS.
     rests(c) { const r = peek(c).record; return r?.result === 'failed' && now() - r.at < (r.lock ? LOCK_REST_MS : DAY_MS); },
     // A fault after the switch: the old way is back at the next read, with no restart, and one alarm is raised.

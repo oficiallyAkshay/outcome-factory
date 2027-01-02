@@ -100,7 +100,7 @@ export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, ju
 export async function retryLocked({ guard, trials, clear = () => {} }) {
   for (const [c, quick] of Object.entries(trials)) {
     const e = guard.entry(c);
-    if (!e.record?.lock || e.override === 'off' || guard.active(c) || guard.rests(c)) continue;
+    if (!guard.lockPending?.(c) || e.override === 'off' || guard.active(c) || guard.rests(c)) continue;
     try { if (await guard.revive(c, quick) === 'new') { clear(`trial:${c}`); return c; } } catch { /* the next look tries again */ }
   }
   return null;
