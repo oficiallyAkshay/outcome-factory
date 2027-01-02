@@ -215,3 +215,9 @@ test('the owner\'s no at the look goes to the step that builds, never to a revie
     assert.equal(heard[0], builder, runbook.id);
   }
 });
+
+test('a ticket that says it has no screen, look or page is not look work', () => {
+  const engineOnly = { title: 'Pass a done audit', body: 'Owner review: yes\nIt has no screen, no look and no page to open.' };
+  assert.equal(asksLook(engineOnly), false);
+  assert.equal(asksLook({ title: 'Pass a done audit', body: 'Owner review: yes\nDraw the page. It has no screen today.' }), true);
+});
